@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1>Passkey</h1>
+<div class="card">
+  <h2>已注册的 Passkey</h2>
+  {{if .Data.Credentials}}
+  <table>
+    <thead><tr><th>名称</th><th>凭据 ID（前缀）</th><th>签名计数</th><th>创建</th><th>最后使用</th><th>操作</th></tr></thead>
+    <tbody>
+    {{range .Data.Credentials}}
+      <tr>
+        <td>{{if .Name}}{{.Name}}{{else}}<span class="muted">未命名</span>{{end}}</td>
+        <td class="mono">{{bytesprefix .CredentialID 8}}</td>
+        <td>{{.SignCount}}</td>
+        <td>{{timefmt .CreatedAt}}</td>
+        <td>{{timefmt .LastUsedAt}}</td>
+        <td>
+          <form method="post" action="/passkeys/{{.ID}}/delete" class="inline" data-confirm="确定删除该 Passkey？删除后将无法用它登录。">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit" class="danger">删除</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">尚未注册 Passkey。</p>{{end}}
+</div>
+
+<div class="card">
+  <h2>注册新 Passkey</h2>
+  <p class="muted">需要支持 WebAuthn 的平台验证器（Windows Hello / Touch ID）或硬件安全密钥；注册时需要完成用户验证。</p>
+  <button type="button" data-passkey-register>注册 Passkey</button>
+  <div data-passkey-error class="flash err" hidden></div>
+</div>
+{{end}}

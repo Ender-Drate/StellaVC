@@ -1,0 +1,22 @@
+{{define "content"}}
+<h1>两步验证</h1>
+<p class="muted">账户：<strong>{{.Data.Username}}</strong>（口令已验证，尚未建立会话）</p>
+{{if .Data.PasskeyAvailable}}
+<div class="card">
+  <h2>使用 Passkey 完成登录</h2>
+  <button type="button" data-passkey-login>使用 Passkey 登录</button>
+  <div data-passkey-error class="flash err" hidden></div>
+</div>
+{{end}}
+<div class="card">
+  <h2>输入 TOTP 验证码</h2>
+  <form method="post" action="/auth/totp">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>6 位验证码
+      <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
+    </label>
+    <button type="submit">登录</button>
+  </form>
+  <p class="muted">验证码允许 ±1 个时间步（30 秒/步）的时钟偏差；同一验证码不可重复使用。</p>
+</div>
+{{end}}

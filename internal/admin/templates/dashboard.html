@@ -1,0 +1,52 @@
+{{define "content"}}
+<h1>仪表盘</h1>
+
+{{if .Data.ClassicalOnly}}
+<div class="alert-danger">风险警告：当前密钥交换策略为 classical-only（仅经典算法），不具备后量子（PQ）保护。若客户端与网络允许，请切换为 hybrid-required。</div>
+{{end}}
+
+<div class="card">
+  <h2>密钥交换策略</h2>
+  <p><strong>{{.Data.Policy}}</strong> — {{.Data.PolicyHint}}</p>
+</div>
+
+<div class="card">
+  <h2>服务器统计</h2>
+  {{if .Data.Stats}}
+  <table>
+    <tbody>
+    {{range $k, $v := .Data.Stats}}<tr><th>{{$k}}</th><td class="mono">{{$v}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">服务端未提供统计信息。</p>{{end}}
+</div>
+
+<div class="card">
+  <h2>概览</h2>
+  <p class="stat"><b>{{.Data.AdminCount}}</b>管理员</p>
+  <p class="stat"><b>{{.Data.DeviceCount}}</b>设备</p>
+</div>
+
+<div class="card">
+  <h2>最近审计事件</h2>
+  {{if .Data.RecentAudit}}
+  <table>
+    <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+    <tbody>
+    {{range .Data.RecentAudit}}
+      <tr><td>{{timefmt .Time}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td class="mono">{{.Target}}</td><td class="mono">{{.Detail}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">暂无审计记录。</p>{{end}}
+  <p><a href="/audit">查看完整审计日志 →</a></p>
+</div>
+
+<div class="card">
+  <h2>危险操作</h2>
+  <form method="post" action="/sessions/revoke-all" data-confirm="确定撤销你的全部管理会话吗？">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger">撤销全部会话</button>
+  </form>
+</div>
+{{end}}

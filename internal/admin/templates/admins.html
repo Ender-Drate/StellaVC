@@ -1,0 +1,22 @@
+{{define "content"}}
+<h1>管理员</h1>
+<p class="muted">共 {{.Data.Total}} 个账户。TOTP 与 Passkey 至少需要其中一种；仅口令无法建立会话。</p>
+<div class="card">
+<table>
+  <thead><tr><th>用户名</th><th>口令</th><th>TOTP</th><th>Passkey</th><th>会话</th><th>状态</th><th>创建时间</th></tr></thead>
+  <tbody>
+  {{range .Data.Rows}}
+    <tr>
+      <td>{{.User.Username}}</td>
+      <td>{{if .User.PasswordHash}}已设置{{else}}<span class="muted">未设置</span>{{end}}</td>
+      <td>{{if .User.TOTPEnabled}}已启用{{else}}<span class="muted">未启用</span>{{end}}</td>
+      <td>{{.Credentials}}</td>
+      <td>{{.Sessions}}</td>
+      <td>{{if .User.Disabled}}<strong>已禁用</strong>{{else}}正常{{end}}</td>
+      <td>{{timefmt .User.CreatedAt}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}

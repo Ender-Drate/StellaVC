@@ -1,0 +1,14 @@
+{{define "content"}}
+<h1>签建设备</h1>
+<div class="card">
+  <p class="muted">签发的设备证书与私钥只在创建后显示一次；配置下载链接同样一次性有效。</p>
+  <form method="post" action="/devices">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>设备名称
+      <input type="text" name="name" maxlength="64" required autofocus placeholder="例如：laptop-alice">
+    </label>
+    <p class="muted">证书有效期：{{.Data.TTLDays}} 天（由服务端策略决定）。</p>
+    <button type="submit">签建设备</button>
+  </form>
+</div>
+{{end}}

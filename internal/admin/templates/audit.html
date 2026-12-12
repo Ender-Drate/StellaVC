@@ -1,0 +1,28 @@
+{{define "content"}}
+<h1>审计日志</h1>
+<p class="muted">审计条目以哈希链串联；本页不展示任何密码、TOTP 密钥、会话/订阅令牌或私钥。</p>
+<div class="card">
+  {{if .Data.Entries}}
+  <table>
+    <thead><tr><th>#</th><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+    <tbody>
+    {{range .Data.Entries}}
+      <tr>
+        <td>{{.Seq}}</td>
+        <td>{{timefmt .Time}}</td>
+        <td>{{.Actor}}</td>
+        <td>{{.Action}}</td>
+        <td class="mono">{{.Target}}</td>
+        <td class="mono">{{.Detail}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">暂无审计记录。</p>{{end}}
+</div>
+<div class="actions">
+  {{if .Data.HasPrev}}<a href="/audit?page={{sub .Data.Page 1}}"><button type="button" class="secondary">上一页</button></a>{{end}}
+  <span class="muted" style="align-self:center">第 {{.Data.Page}} 页</span>
+  {{if .Data.HasNext}}<a href="/audit?page={{add .Data.Page 1}}"><button type="button" class="secondary">下一页</button></a>{{end}}
+</div>
+{{end}}

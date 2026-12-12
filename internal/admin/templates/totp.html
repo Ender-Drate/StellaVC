@@ -1,0 +1,46 @@
+{{define "content"}}
+<h1>TOTP</h1>
+
+<div class="card">
+  <h2>状态</h2>
+  <p>{{if .Data.TOTPEnabled}}<strong>已启用</strong> — 口令登录必须同时输入 TOTP 验证码。{{else}}<strong>未启用</strong> — 可使用 Passkey 登录；口令路径需要启用 TOTP。{{end}}</p>
+</div>
+
+{{if .Data.PendingURI}}
+<div class="card">
+  <h2>确认 TOTP 绑定</h2>
+  <p>用验证器（Google Authenticator / Microsoft Authenticator 等）扫描或手动添加：</p>
+  <p class="mono">otpauth URI：<code>{{.Data.PendingURI}}</code></p>
+  <p>密钥（Base32）：<code>{{.Data.PendingSecret}}</code></p>
+  <form method="post" action="/totp/confirm">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>当前 6 位验证码
+      <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
+    </label>
+    <button type="submit">确认绑定</button>
+  </form>
+</div>
+{{else if not .Data.TOTPEnabled}}
+<div class="card">
+  <h2>启用 TOTP</h2>
+  <form method="post" action="/totp/enable">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">生成 TOTP 密钥</button>
+  </form>
+</div>
+{{end}}
+
+{{if .Data.TOTPEnabled}}
+<div class="card">
+  <h2>关闭 TOTP</h2>
+  <p class="muted">关闭第二因素会使口令登录不可用；需要当前有效的 TOTP 验证码确认。</p>
+  <form method="post" action="/totp/disable" data-confirm="确定关闭 TOTP？口令登录将不可用。">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>当前 6 位验证码
+      <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+    </label>
+    <button type="submit" class="danger">关闭 TOTP</button>
+  </form>
+</div>
+{{end}}
+{{end}}

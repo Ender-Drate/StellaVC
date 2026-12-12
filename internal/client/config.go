@@ -1,0 +1,137 @@
+// Package client implements the StellaVC client: QUIC session management, the
+// control handshake, a SOCKS5 server, an HTTP proxy and (where supported) a
+// TUN interface.
+package client
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"stellavc/internal/svccrypto"
+)
+
+// PaddingConfig mirrors the server-side traffic shaping options.
+type PaddingConfig struct {
+	Mode   string `yaml:"mode" json:"mode"`
+	Bucket int    `yaml:"bucket" json:"bucket"`
+}
+
+// Profile is the client configuration. It is also the payload served by the
+// subscription endpoint, so it carries the device certificate and key.
+type Profile struct {
+	// Server is the QUIC endpoint, host:port.
+	Server string `yaml:"server" json:"server"`
+	// ServerName is the TLS server name used for verification.
+	ServerName string `yaml:"server_name" json:"server_name"`
+	// Pin is the hex SHA-256 SPKI pin of the server certificate.
+	Pin string `yaml:"pin" json:"pin"`
+	// Policy is hybrid-required, hybrid-preferred or classical-only.
+	Policy string `yaml:"policy" json:"policy"`
+	// CAPEM is the deployment CA certificate (PEM).
+	CAPEM string `yaml:"ca_pem" json:"ca_pem"`
+	// CertPEM and KeyPEM are the device certificate and private key (PEM).
+	CertPEM string `yaml:"cert_pem" json:"cert_pem"`
+	KeyPEM  string `yaml:"key_pem" json:"key_pem"`
+	// SocksListen and HTTPListen are local listener addresses (empty disables).
+	SocksListen string `yaml:"socks_listen" json:"socks_listen"`
+	HTTPListen  string `yaml:"http_listen" json:"http_listen"`
+	// UDP enables UDP proxying (QUIC DATAGRAM or stream fallback).
+	UDP bool `yaml:"udp" json:"udp"`
+	// MTU is the QUIC initial packet size.
+	MTU int `yaml:"mtu" json:"mtu"`
+	// Padding configures optional traffic shaping.
+	Padding PaddingConfig `yaml:"padding" json:"padding"`
+	// DeviceID and DeviceName are informational, filled by the subscription.
+	DeviceID   string `yaml:"device_id" json:"device_id"`
+	DeviceName string `yaml:"device_name" json:"device_name"`
+	// SubscriptionExpires is the RFC3339 expiry of the subscription, if any.
+	SubscriptionExpires string `yaml:"subscription_expires" json:"subscription_expires"`
+}
+
+// LoadProfile reads a YAML profile.
+func LoadProfile(path string) (*Profile, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseProfile(b)
+}
+
+// ParseProfile parses and validates profile bytes.
+func ParseProfile(b []byte) (*Profile, error) {
+	var p Profile
+	if err := yaml.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("client: parse profile: %w", err)
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// Validate checks required fields and normalises defaults.
+func (p *Profile) Validate() error {
+	if p.Server == "" {
+		return fmt.Errorf("client: server required")
+	}
+	if _, _, err := net.SplitHostPort(p.Server); err != nil {
+		return fmt.Errorf("client: server must be host:port: %w", err)
+	}
+	if p.CAPEM == "" || p.CertPEM == "" || p.KeyPEM == "" {
+		return fmt.Errorf("client: ca_pem, cert_pem and key_pem are required")
+	}
+	if p.ServerName == "" {
+		h, _, _ := net.SplitHostPort(p.Server)
+		p.ServerName = h
+	}
+	if p.MTU == 0 {
+		p.MTU = 1280
+	}
+	if p.MTU < 1200 || p.MTU > 1452 {
+		return fmt.Errorf("client: mtu must be 1200..1452")
+	}
+	switch strings.ToLower(p.Padding.Mode) {
+	case "", "off":
+		p.Padding.Mode = "off"
+	case "handshake", "buckets":
+	default:
+		return fmt.Errorf("client: padding.mode must be off, handshake or buckets")
+	}
+	if p.Padding.Mode == "buckets" && (p.Padding.Bucket < 256 || p.Padding.Bucket > 1400) {
+		return fmt.Errorf("client: padding.bucket must be 256..1400")
+	}
+	if _, err := p.PolicyValue(); err != nil {
+		return err
+	}
+	if _, err := svccrypto.ParseFingerprint(p.Pin); err != nil {
+		return err
+	}
+	return nil
+}
+
+// PolicyValue converts the profile policy string.
+func (p *Profile) PolicyValue() (svccrypto.Policy, error) {
+	switch strings.ToLower(strings.TrimSpace(p.Policy)) {
+	case "hybrid-required", "required", "":
+		return svccrypto.Required, nil
+	case "hybrid-preferred", "preferred":
+		return svccrypto.Preferred, nil
+	case "classical-only", "classical":
+		return svccrypto.ClassicalOnly, nil
+	default:
+		return 0, fmt.Errorf("client: unknown policy %q", p.Policy)
+	}
+}
+
+// Save writes the profile with 0600 permissions.
+func (p *Profile) Save(path string) error {
+	b, err := yaml.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}

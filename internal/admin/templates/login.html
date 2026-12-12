@@ -1,0 +1,25 @@
+{{define "content"}}
+<h1>登录</h1>
+{{if .Data.PasskeyAvailable}}
+<div class="card">
+  <h2>Passkey 登录（推荐）</h2>
+  <p class="muted">使用平台验证器（Windows Hello / Touch ID）或硬件安全密钥，必须完成用户验证。</p>
+  <button type="button" data-passkey-login>使用 Passkey 登录</button>
+  <div data-passkey-error class="flash err" hidden></div>
+</div>
+{{end}}
+<div class="card">
+  <h2>口令 + TOTP 两步登录</h2>
+  <p class="muted">口令校验通过后仍需输入 TOTP 验证码；口令单独不会建立会话。</p>
+  <form method="post" action="/auth/password">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>用户名
+      <input type="text" name="username" autocomplete="username" required autofocus>
+    </label>
+    <label>口令
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">下一步</button>
+  </form>
+</div>
+{{end}}

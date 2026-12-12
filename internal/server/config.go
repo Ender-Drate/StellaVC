@@ -1,0 +1,228 @@
+package server
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"stellavc/internal/svccrypto"
+)
+
+// Duration is a YAML-friendly time.Duration ("1h30m", "500ms").
+type Duration time.Duration
+
+func (d Duration) Duration() time.Duration { return time.Duration(d) }
+func (d Duration) String() string          { return time.Duration(d).String() }
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
+	var s string
+	if err := node.Decode(&s); err != nil {
+		return err
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("server: bad duration %q: %w", s, err)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// MarshalYAML implements yaml.Marshaler.
+func (d Duration) MarshalYAML() (any, error) { return time.Duration(d).String(), nil }
+
+// PaddingConfig controls optional traffic shaping.
+type PaddingConfig struct {
+	// Mode is off, handshake or buckets.
+	Mode string `yaml:"mode"`
+	// Bucket is the target datagram size for buckets mode.
+	Bucket int `yaml:"bucket"`
+}
+
+// Config is the server configuration. The zero value is completed by
+// DefaultConfig and Validate.
+type Config struct {
+	// Listen is the QUIC UDP listen address.
+	Listen string `yaml:"listen"`
+	// Policy is hybrid-required, hybrid-preferred or classical-only.
+	Policy string `yaml:"policy"`
+	// StateDir holds the master key, database and PKI material.
+	StateDir string `yaml:"state_dir"`
+	// AdminListen is the management HTTP listen address (loopback by default).
+	AdminListen string `yaml:"admin_listen"`
+	// AdminRPID is the WebAuthn RP ID (a domain, never an IP).
+	AdminRPID string `yaml:"admin_rpid"`
+	// AdminOrigin is the exact WebAuthn origin, e.g. https://vpn.example.com.
+	AdminOrigin string `yaml:"admin_origin"`
+	// SubscriptionBaseURL is the public base URL for subscription links.
+	SubscriptionBaseURL string `yaml:"subscription_base_url"`
+	// SubscriptionListen is the local address serving subscription requests.
+	SubscriptionListen string `yaml:"subscription_listen"`
+	// PublicAddr overrides the advertised host:port clients dial.
+	PublicAddr string `yaml:"public_addr"`
+	// ClashBridge is the LAN host:port of stellavc-bridge, used to render Clash
+	// subscriptions for Nextin in bridge mode.
+	ClashBridge string `yaml:"clash_bridge"`
+	// ServerName is the public host name clients connect to.
+	ServerName string `yaml:"server_name"`
+	// ExtraSANs are additional DNS names or IPs for the server certificate.
+	ExtraSANs []string `yaml:"extra_sans"`
+
+	// RekeyAfter forces a fresh handshake after this duration (0 disables).
+	RekeyAfter Duration `yaml:"rekey_after"`
+	// IdleTimeout is the QUIC idle timeout.
+	IdleTimeout Duration `yaml:"idle_timeout"`
+	// HandshakeTimeout bounds TLS + StellaVC control handshake.
+	HandshakeTimeout Duration `yaml:"handshake_timeout"`
+
+	// Padding is the optional traffic shaping configuration.
+	Padding PaddingConfig `yaml:"padding"`
+	// UDP enables QUIC DATAGRAM based UDP proxying.
+	UDP bool `yaml:"udp"`
+	// MTU is the initial QUIC packet size (IPv4 path), 1200..1452.
+	MTU int `yaml:"mtu"`
+	// MaxStreams bounds concurrent proxied streams per connection.
+	MaxStreams int64 `yaml:"max_streams"`
+	// MaxConnections bounds concurrent QUIC connections (0 = unlimited).
+	MaxConnections int `yaml:"max_connections"`
+
+	// MetricsListen optionally exposes Prometheus-style text metrics.
+	MetricsListen string `yaml:"metrics_listen"`
+	// LogLevel is debug, info, warn or error.
+	LogLevel string `yaml:"log_level"`
+
+	// TrojanEnable turns on the optional Nextin compatibility plane.
+	TrojanEnable bool `yaml:"trojan_enable"`
+	// TrojanListen is the TLS TCP listen address for the compatibility plane.
+	TrojanListen string `yaml:"trojan_listen"`
+	// TrojanPassword is the shared Trojan password for the compatibility plane.
+	TrojanPassword string `yaml:"trojan_password"`
+}
+
+// DefaultConfig returns the opinionated defaults: hybrid preferred, loopback
+// admin, no padding, 1280-byte QUIC packets for IPv6 safety.
+func DefaultConfig() *Config {
+	return &Config{
+		Listen:              "0.0.0.0:8443",
+		Policy:              "hybrid-preferred",
+		StateDir:            "state",
+		AdminListen:         "127.0.0.1:8081",
+		AdminRPID:           "localhost",
+		AdminOrigin:         "http://localhost:8081",
+		SubscriptionBaseURL: "",
+		SubscriptionListen:  "127.0.0.1:8082",
+		ServerName:          "localhost",
+		RekeyAfter:          Duration(time.Hour),
+		IdleTimeout:         Duration(60 * time.Second),
+		HandshakeTimeout:    Duration(10 * time.Second),
+		Padding:             PaddingConfig{Mode: "off", Bucket: 1280},
+		UDP:                 true,
+		MTU:                 1280,
+		MaxStreams:          512,
+		LogLevel:            "info",
+		TrojanListen:        "0.0.0.0:443",
+	}
+}
+
+// LoadConfig reads a YAML config file on top of defaults.
+func LoadConfig(path string) (*Config, error) {
+	cfg := DefaultConfig()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(b, cfg); err != nil {
+		return nil, fmt.Errorf("server: parse config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// PolicyValue converts the configured string to a svccrypto.Policy.
+func (c *Config) PolicyValue() (svccrypto.Policy, error) {
+	switch strings.ToLower(strings.TrimSpace(c.Policy)) {
+	case "hybrid-required", "required", "pq-required":
+		return svccrypto.Required, nil
+	case "hybrid-preferred", "preferred", "":
+		return svccrypto.Preferred, nil
+	case "classical-only", "classical":
+		return svccrypto.ClassicalOnly, nil
+	default:
+		return 0, fmt.Errorf("server: unknown policy %q", c.Policy)
+	}
+}
+
+// Validate checks the configuration for inconsistencies that could silently
+// weaken security.
+func (c *Config) Validate() error {
+	if _, err := c.PolicyValue(); err != nil {
+		return err
+	}
+	if c.Listen == "" {
+		return fmt.Errorf("server: listen address required")
+	}
+	if _, err := net.ResolveUDPAddr("udp", c.Listen); err != nil {
+		return fmt.Errorf("server: bad listen address: %w", err)
+	}
+	if c.StateDir == "" {
+		return fmt.Errorf("server: state_dir required")
+	}
+	switch strings.ToLower(c.Padding.Mode) {
+	case "", "off":
+		c.Padding.Mode = "off"
+	case "handshake", "buckets":
+	default:
+		return fmt.Errorf("server: padding.mode must be off, handshake or buckets")
+	}
+	if c.Padding.Mode == "buckets" {
+		if c.Padding.Bucket < 256 || c.Padding.Bucket > 1400 {
+			return fmt.Errorf("server: padding.bucket must be 256..1400")
+		}
+	}
+	if c.MTU < 1200 || c.MTU > 1452 {
+		return fmt.Errorf("server: mtu must be 1200..1452")
+	}
+	if c.MaxStreams <= 0 {
+		c.MaxStreams = 512
+	}
+	if c.RekeyAfter.Duration() > 0 && c.RekeyAfter.Duration() < time.Minute {
+		return fmt.Errorf("server: rekey_after must be 0 or >= 1m")
+	}
+	pol, _ := c.PolicyValue()
+	if pol == svccrypto.ClassicalOnly {
+		if c.AdminOrigin != "" && !strings.HasPrefix(c.AdminOrigin, "https://") {
+			// Classical-only is a compatibility mode; require it to be visible.
+			// Nothing else to enforce here, but the server logs a warning at start.
+		}
+	}
+	if c.AdminListen != "" && !isLoopback(c.AdminListen) && c.AdminOrigin == "" {
+		return fmt.Errorf("server: admin_listen is not loopback; set admin_origin for WebAuthn")
+	}
+	if c.TrojanEnable {
+		if c.TrojanListen == "" {
+			return fmt.Errorf("server: trojan_listen required when enabled")
+		}
+		if len(c.TrojanPassword) < 16 {
+			return fmt.Errorf("server: trojan_password must be at least 16 characters")
+		}
+	}
+	return nil
+}
+
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}

@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1>设备签发成功</h1>
+<div class="flash ok">设备已创建。以下订阅链接与配置下载仅显示一次，请立即保存。</div>
+
+<div class="card">
+  <h2>设备信息</h2>
+  <table>
+    <tbody>
+      <tr><th>设备 ID</th><td class="mono">{{.Data.Issue.DeviceID}}</td></tr>
+      <tr><th>名称</th><td>{{.Data.Issue.Name}}</td></tr>
+      <tr><th>序列号</th><td class="mono">{{.Data.Issue.Serial}}</td></tr>
+      <tr><th>服务器地址</th><td class="mono">{{.Data.Issue.ServerAddr}}</td></tr>
+      <tr><th>证书 PIN</th><td class="mono">{{.Data.Issue.Pin}}</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>一次性订阅链接</h2>
+  <p class="mono"><code>{{.Data.SubscriptionURL}}</code></p>
+  <p class="muted">该链接含订阅令牌，请通过安全渠道交付；令牌不会再次完整显示。</p>
+</div>
+
+<div class="card">
+  <h2>配置下载</h2>
+  <p>下载包含客户端证书、私钥、CA、PIN 与订阅链接的 JSON 配置包（仅可下载一次）。</p>
+  <form method="post" action="/devices/{{.Data.Issue.DeviceID}}/config">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">下载配置包</button>
+  </form>
+  <p class="muted">下载后内存中的私钥材料立即清除。丢失后需重新签建设备。</p>
+</div>
+
+<p><a href="/devices">返回设备列表</a></p>
+{{end}}

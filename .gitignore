@@ -1,0 +1,11 @@
+.tools/
+state/
+dist/
+*.exe
+*.test
+*.out
+coverage.txt
+_smoke/
+_smoke_*.err
+_smoke_*.out
+test/compat/.run/

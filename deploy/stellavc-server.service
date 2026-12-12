@@ -1,0 +1,45 @@
+# StellaVC server unit.
+#
+# Install:
+#   useradd --system --home /var/lib/stellavc --shell /usr/sbin/nologin stellavc
+#   install -d -o stellavc -g stellavc -m 0700 /var/lib/stellavc /etc/stellavc
+#   install -m 0600 -o stellavc -g stellavc state/config.yaml /etc/stellavc/config.yaml
+#   install -m 0755 stellavc-server stellavcctl /usr/local/bin/
+#   systemctl daemon-reload && systemctl enable --now stellavc-server
+#
+# The state directory holds the master key, CA private key and database; it
+# must stay 0700 and owned by the service user.
+
+[Unit]
+Description=StellaVC/1 VPN server
+Documentation=file:///usr/share/doc/stellavc/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stellavc
+Group=stellavc
+ExecStart=/usr/local/bin/stellavc-server serve --config /etc/stellavc/config.yaml
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=1048576
+# QUIC needs a large socket buffer for high BDP paths.
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/stellavc
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,51 @@
+{{define "content"}}
+<h1>订阅管理</h1>
+<p class="muted">设备：<strong>{{.Data.Device.Name}}</strong>（<span class="mono">{{.Data.Device.ID}}</span>）</p>
+
+{{if .Data.OneTimeToken}}
+<div class="card">
+  <div class="flash ok">已生成新的订阅令牌。该令牌只显示这一次。</div>
+  <p class="mono"><code>{{.Data.OneTimeToken}}</code></p>
+  <p>订阅链接：<br><code class="mono">{{.Data.OneTimeURL}}</code></p>
+</div>
+{{end}}
+
+<div class="card">
+  <h2>订阅令牌</h2>
+  {{if .Data.Subscriptions}}
+  <table>
+    <thead><tr><th>前缀</th><th>类型</th><th>创建</th><th>到期</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>
+    {{range .Data.Subscriptions}}
+      <tr>
+        <td class="mono">{{.TokenPrefix}}</td>
+        <td>{{.Kind}}</td>
+        <td>{{timefmt .CreatedAt}}</td>
+        <td>{{timefmt .ExpiresAt}}</td>
+        <td>{{if .Revoked}}已撤销{{else if .Expired $.Now}}已过期{{else}}有效{{end}}</td>
+        <td>
+          {{if not .Revoked}}
+          <form method="post" action="/subscriptions/{{.ID}}/revoke" class="inline" data-confirm="确定撤销该订阅令牌？">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit" class="danger">撤销</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">该设备尚无订阅令牌。</p>{{end}}
+</div>
+
+<div class="card">
+  <h2>轮换订阅令牌</h2>
+  <p class="muted">轮换会签发新令牌；旧令牌由服务端策略决定是否继续有效，建议在轮换后撤销旧令牌。</p>
+  <form method="post" action="/devices/{{.Data.Device.ID}}/subscriptions/rotate" data-confirm="确定轮换该设备的订阅令牌？">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">轮换订阅令牌</button>
+  </form>
+</div>
+
+<p><a href="/devices/{{.Data.Device.ID}}">返回设备详情</a> · <a href="/devices">设备列表</a></p>
+{{end}}

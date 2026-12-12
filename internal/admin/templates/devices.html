@@ -1,0 +1,71 @@
+{{define "content"}}
+<h1>设备</h1>
+
+{{if .Data.Device}}
+<div class="card">
+  <h2>设备详情</h2>
+  <table>
+    <tbody>
+      <tr><th>ID</th><td class="mono">{{.Data.Device.ID}}</td></tr>
+      <tr><th>名称</th><td>{{.Data.Device.Name}}</td></tr>
+      <tr><th>序列号</th><td class="mono">{{.Data.Device.Serial}}</td></tr>
+      <tr><th>创建时间</th><td>{{timefmt .Data.Device.CreatedAt}}</td></tr>
+      <tr><th>证书到期</th><td>{{timefmt .Data.Device.ExpiresAt}}</td></tr>
+      <tr><th>最近连接</th><td>{{timefmt .Data.Device.LastSeen}}</td></tr>
+      <tr><th>最近协商组</th><td class="mono">{{.Data.Device.LastGroup}}{{if .Data.Device.LastHybrid}}（混合 PQ）{{else}}（经典）{{end}}</td></tr>
+      <tr><th>状态</th><td>{{if .Data.Device.Revoked}}<strong>已吊销</strong>{{else}}有效{{end}}</td></tr>
+    </tbody>
+  </table>
+  <div class="actions" style="margin-top:.8rem">
+    <a href="/devices/{{.Data.Device.ID}}/subscriptions"><button type="button" class="secondary">订阅管理</button></a>
+    {{if not .Data.Device.Revoked}}
+    <form method="post" action="/devices/{{.Data.Device.ID}}/revoke" data-confirm="确定吊销该设备？其证书与在连会话将被终止。">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="danger">吊销设备</button>
+    </form>
+    {{end}}
+  </div>
+</div>
+{{if .Data.Subscriptions}}
+<div class="card">
+  <h2>订阅令牌</h2>
+  <table>
+    <thead><tr><th>前缀</th><th>类型</th><th>创建</th><th>到期</th><th>状态</th></tr></thead>
+    <tbody>
+    {{range .Data.Subscriptions}}
+      <tr><td class="mono">{{.TokenPrefix}}</td><td>{{.Kind}}</td><td>{{timefmt .CreatedAt}}</td><td>{{timefmt .ExpiresAt}}</td>
+      <td>{{if .Revoked}}已撤销{{else if .Expired $.Now}}已过期{{else}}有效{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p><a href="/devices/{{.Data.Device.ID}}/subscriptions">轮换 / 撤销订阅 →</a></p>
+</div>
+{{end}}
+{{end}}
+
+<div class="card">
+  <h2>设备列表</h2>
+  {{if .Data.Devices}}
+  <table>
+    <thead><tr><th>名称</th><th>ID</th><th>用户</th><th>到期</th><th>最近组</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>
+    {{range .Data.Devices}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td class="mono">{{.ID}}</td>
+        <td class="mono">{{.UserID}}</td>
+        <td>{{timefmt .ExpiresAt}}</td>
+        <td class="mono">{{.LastGroup}}{{if .LastHybrid}} · PQ{{end}}</td>
+        <td>{{if .Revoked}}已吊销{{else if .Expired $.Now}}已过期{{else}}有效{{end}}</td>
+        <td class="actions">
+          <a href="/devices/{{.ID}}">详情</a>
+          <a href="/devices/{{.ID}}/subscriptions">订阅</a>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">尚无设备。请先签建设备。</p>{{end}}
+  <p><a href="/devices/new"><button type="button">签建设备</button></a></p>
+</div>
+{{end}}

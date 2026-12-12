@@ -1,0 +1,70 @@
+{{define "content"}}
+<h1>管理员引导</h1>
+<p class="muted">账户：<strong>{{.Data.Username}}</strong>。该引导令牌一次性有效（10 分钟），完成前不会建立会话。</p>
+
+{{if eq .Data.Stage "password"}}
+<div class="card">
+  <h2>第 1 步：设置密码（Argon2id）</h2>
+  <form method="post" action="/bootstrap">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="token" value="{{.Data.Token}}">
+    <input type="hidden" name="action" value="password">
+    <label>新密码（至少 8 个字符，建议 12 个以上）
+      <input type="password" name="password" autocomplete="new-password" required>
+    </label>
+    <label>确认新密码
+      <input type="password" name="password_confirm" autocomplete="new-password" required>
+    </label>
+    <button type="submit">保存密码</button>
+  </form>
+</div>
+{{end}}
+
+{{if eq .Data.Stage "secondfactor"}}
+<div class="card">
+  <h2>第 2 步：绑定第二因素</h2>
+  <p class="muted">必须绑定 TOTP 或注册至少一个 Passkey 之后才能完成引导。</p>
+
+  <h3>TOTP</h3>
+  {{if .Data.OTPAuthURL}}
+  <p>用验证器扫描或手动添加以下密钥，然后输入当前验证码确认：</p>
+  <p class="mono">otpauth URI: {{.Data.OTPAuthURL}}</p>
+  <p>密钥（Base32）: <code>{{.Data.TOTPSecret}}</code></p>
+  <form method="post" action="/bootstrap">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="token" value="{{.Data.Token}}">
+    <input type="hidden" name="action" value="totp-confirm">
+    <label>6 位验证码
+      <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+    </label>
+    <button type="submit">确认绑定 TOTP</button>
+  </form>
+  {{else}}
+  <form method="post" action="/bootstrap">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="token" value="{{.Data.Token}}">
+    <input type="hidden" name="action" value="totp-begin">
+    <button type="submit" class="secondary">生成 TOTP 密钥</button>
+  </form>
+  {{end}}
+
+  <h3 style="margin-top:1.4rem">Passkey</h3>
+  <p class="muted">需要平台验证器或安全密钥；完成注册后返回本页继续。</p>
+  <button type="button" data-bootstrap-passkey data-token="{{.Data.Token}}">注册 Passkey</button>
+  <div data-passkey-error class="flash err" hidden></div>
+</div>
+{{end}}
+
+{{if eq .Data.Stage "finish"}}
+<div class="card">
+  <h2>第 3 步：完成引导</h2>
+  <p>密码与第二因素均已就绪（Passkey 数量：{{.Data.PasskeyCount}}）。点击下方按钮消费引导令牌并建立会话。</p>
+  <form method="post" action="/bootstrap">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="token" value="{{.Data.Token}}">
+    <input type="hidden" name="action" value="finish">
+    <button type="submit">完成并登录</button>
+  </form>
+</div>
+{{end}}
+{{end}}
