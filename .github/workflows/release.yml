@@ -1,0 +1,118 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "手动构建的版本号（仅用于产物命名，例如 1.0.1-dev）"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build & package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./... -count=1 -timeout 20m
+
+      - name: Build binaries (static, trimmed)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist/linux-amd64 dist/windows-amd64
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/linux-amd64/   ./cmd/...
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/windows-amd64/ ./cmd/...
+          file dist/linux-amd64/stellavc-server
+
+      - name: Package
+        id: package
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${{ github.event.inputs.version || 'dev' }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          LROOT="dist/pkg/stellavc-${VERSION}-linux-amd64"
+          mkdir -p "$LROOT"
+          cp dist/linux-amd64/stellavc-* "$LROOT"/
+          cp README.md LICENSE CONTRIBUTING.md "$LROOT"/
+          cat > "$LROOT/INSTALL.txt" <<'EOF'
+          StellaVC Linux amd64 二进制包
+
+          包含：stellavc-server, stellavc-client, stellavc-bridge, stellavcctl
+          静态链接（CGO_ENABLED=0），不依赖系统 Go 或 glibc。
+
+          安装（systemd）：
+            sudo install -m 0755 stellavc-server stellavcctl /usr/local/bin/
+            sudo useradd --system --home /var/lib/stellavc --shell /usr/sbin/nologin stellavc
+            sudo install -d -m 0700 -o stellavc -g stellavc /var/lib/stellavc /etc/stellavc
+            sudo stellavc-server init --state-dir /var/lib/stellavc --server-name vpn.example.com \
+                 --policy hybrid-required --admin-origin https://vpn.example.com --admin-rpid vpn.example.com
+            sudo stellavc-server serve --config /var/lib/stellavc/config.yaml
+            sudo stellavcctl --state-dir /var/lib/stellavc admin init admin1
+
+          部署前请先在目标发行版上做连通性与 systemd 冒烟测试。
+          详见 docs/07-deployment-ops.md 与 docs/08-limitations.md。
+          EOF
+
+          WROOT="dist/pkg/stellavc-${VERSION}-windows-amd64"
+          mkdir -p "$WROOT"
+          cp dist/windows-amd64/*.exe "$WROOT"/
+          cp README.md LICENSE CONTRIBUTING.md "$WROOT"/
+          cp "$LROOT/INSTALL.txt" "$WROOT/README-INSTALL.txt"
+
+          tar -C dist/pkg -czf "dist/stellavc-${VERSION}-linux-amd64.tar.gz" "stellavc-${VERSION}-linux-amd64"
+          (cd dist/pkg && zip -qr "../stellavc-${VERSION}-windows-amd64.zip" "stellavc-${VERSION}-windows-amd64")
+
+          (cd dist && sha256sum "stellavc-${VERSION}-linux-amd64.tar.gz" "stellavc-${VERSION}-windows-amd64.zip" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stellavc-${{ steps.package.outputs.version }}
+          path: |
+            dist/stellavc-*.tar.gz
+            dist/stellavc-*.zip
+            dist/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/stellavc-*.tar.gz
+            dist/stellavc-*.zip
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true
