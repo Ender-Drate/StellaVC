@@ -309,18 +309,43 @@ func (a *Admin) checkCSRF(w http.ResponseWriter, r *http.Request, info *sessionI
 	return true
 }
 
-// rejectCSRF audits the refusal (path and reason only, never the token) and
-// answers 403.
+// rejectCSRF audits the refusal (path, reason and the received Origin) and
+// answers 403. The Origin is not secret and is the only way an operator can
+// tell why a same-origin request was rejected; tokens and cookies are never
+// recorded.
 func (a *Admin) rejectCSRF(w http.ResponseWriter, r *http.Request, info *sessionInfo, reason string) {
 	actor := "anonymous"
 	if info != nil {
 		actor = info.actor()
 	}
+	origin := sanitizeOrigin(r.Header.Get("Origin"))
+	if origin == "" {
+		origin = "<missing>"
+	}
 	a.audit(r, actor, "security.csrf.reject", r.URL.Path,
-		"reason="+reason+" ip="+clientIP(r))
+		"reason="+reason+" origin="+origin+" ip="+clientIP(r))
 	if strings.Contains(r.Header.Get("Accept"), "application/json") || r.Header.Get("X-CSRF-Token") != "" || strings.HasPrefix(r.URL.Path, "/passkeys/") {
 		writeJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	http.Error(w, "csrf validation failed", http.StatusForbidden)
+}
+
+// sanitizeOrigin keeps printable ASCII and truncates, so a hostile Origin
+// cannot inject control characters or bloat the audit log.
+func sanitizeOrigin(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			continue
+		}
+		if b.Len() >= 120 {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
