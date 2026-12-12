@@ -73,7 +73,11 @@ jobs:
 
           LROOT="dist/pkg/stellavc-${VERSION}-linux-amd64"
           mkdir -p "$LROOT"
-          cp dist/linux-amd64/stellavc-* "$LROOT"/
+          # Explicit list: stellavcctl has no hyphen and would be missed by a
+          # "stellavc-*" glob (that shipped broken packages in v1.0.0/v1.0.1).
+          for bin in stellavc-server stellavc-client stellavc-bridge stellavcctl; do
+            cp "dist/linux-amd64/${bin}" "$LROOT"/
+          done
           cp README.md LICENSE CONTRIBUTING.md "$LROOT"/
           cat > "$LROOT/INSTALL.txt" <<'EOF'
           StellaVC Linux amd64 二进制包
@@ -96,12 +100,27 @@ jobs:
 
           WROOT="dist/pkg/stellavc-${VERSION}-windows-amd64"
           mkdir -p "$WROOT"
-          cp dist/windows-amd64/*.exe "$WROOT"/
+          for bin in stellavc-server stellavc-client stellavc-bridge stellavcctl; do
+            cp "dist/windows-amd64/${bin}.exe" "$WROOT"/
+          done
           cp README.md LICENSE CONTRIBUTING.md "$WROOT"/
           cp "$LROOT/INSTALL.txt" "$WROOT/README-INSTALL.txt"
 
           tar -C dist/pkg -czf "dist/stellavc-${VERSION}-linux-amd64.tar.gz" "stellavc-${VERSION}-linux-amd64"
           (cd dist/pkg && zip -qr "../stellavc-${VERSION}-windows-amd64.zip" "stellavc-${VERSION}-windows-amd64")
+
+          # Assert the packages really contain all four binaries and fail the
+          # job otherwise (prevents shipping an incomplete archive again).
+          for bin in stellavc-server stellavc-client stellavc-bridge stellavcctl; do
+            tar -tzf "dist/stellavc-${VERSION}-linux-amd64.tar.gz" \
+              | grep -qx "stellavc-${VERSION}-linux-amd64/${bin}" \
+              || { echo "ERROR: missing ${bin} in linux archive"; exit 1; }
+            unzip -l "dist/stellavc-${VERSION}-windows-amd64.zip" \
+              | grep -q "stellavc-${VERSION}-windows-amd64/${bin}.exe" \
+              || { echo "ERROR: missing ${bin}.exe in windows archive"; exit 1; }
+          done
+          echo "package contents:"
+          tar -tzf "dist/stellavc-${VERSION}-linux-amd64.tar.gz"
 
           (cd dist && sha256sum "stellavc-${VERSION}-linux-amd64.tar.gz" "stellavc-${VERSION}-windows-amd64.zip" > SHA256SUMS)
           cat dist/SHA256SUMS
