@@ -5,7 +5,7 @@
 # 构建（在仓库根目录执行）：
 #   docker build -f deploy/docker/Dockerfile -t stellavc:1.0.0 .
 #
-# 运行（首次需要初始化 state 卷，详见 docs/10-deployment-cookbook.md §9）：
+# 运行（首次需要初始化 state 卷，详见 docs/10-deployment-cookbook.md §8.2）：
 #   docker run --rm -v stellavc-state:/var/lib/stellavc stellavc:1.0.0 \
 #     init --state-dir /var/lib/stellavc --server-name vpn.example.com \
 #     --policy hybrid-required --admin-origin https://admin.example.com \
@@ -44,7 +44,7 @@ COPY --from=build /out/stellavc-bridge /usr/local/bin/stellavc-bridge
 
 # 状态目录：master.key / pki / db / config.yaml / control.sock 都放这里。
 # 注意：Dockerfile 的 COPY --chown 只影响镜像内目录；挂载卷时要保证宿主目录
-# 对 65532 可写（见文档 §9.4）。
+# 对 65532 可写（见文档 §8.3）。
 COPY --from=build --chown=65532:65532 /out/state /var/lib/stellavc
 VOLUME ["/var/lib/stellavc"]
 
