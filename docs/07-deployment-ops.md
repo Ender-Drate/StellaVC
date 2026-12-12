@@ -504,6 +504,7 @@ location /api/v1/sub/ { proxy_pass http://127.0.0.1:8082; access_log off; }
 
 ## 11. 参考
 
+- 场景化部署手册（单机/反代/NAT/云/容器/多实例/排障）：[10-deployment-cookbook.md](./10-deployment-cookbook.md)
 - systemd 执行环境加固 — https://www.freedesktop.org/software/systemd/man/systemd.exec.html
 - SQLite `VACUUM INTO` — https://www.sqlite.org/lang_vacuum.html#vacuuminto
 - SQLite 在线备份 API — https://www.sqlite.org/backup.html
