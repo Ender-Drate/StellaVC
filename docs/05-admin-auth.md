@@ -196,6 +196,7 @@ stage=finish        ：口令 + 第二因素齐备 → 消费 bootstrap token �
   1. `Origin` 头**必须存在且精确等于**配置的 `admin_origin`（缺失即拒绝）；
   2. 令牌与 `stellavc_csrf` Cookie 恒定时间相等；
   3. 已登录请求：`SHA-256(令牌) == session.csrf_hash`。
+- **`Origin: null` 的兼容处理（v1.0.5 起）**：部分浏览器环境（sandbox/注入/特殊代理）会把不透明来源序列化为字面量 `null`。此时**跳过 Origin 精确匹配**，但必须完整通过上面第 2、3 步的双提交校验，并写审计 `security.csrf.null_origin_allowed`（含 origin 原值）。安全依据：攻击者页面读不到受害者的 CSRF Cookie，无法伪造匹配令牌；Origin 只是附加层。缺失 `Origin` 与任何其它不匹配的 Origin 仍然拒绝。
 - GET 请求不得产生副作用（`isMutating` 只对非 GET/HEAD/OPTIONS 生效）。
 - 校验失败 → 403 + 审计 `security.csrf.reject`（记录路径、原因、IP，不记录令牌）。
 
