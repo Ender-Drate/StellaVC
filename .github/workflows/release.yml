@@ -111,16 +111,18 @@ jobs:
 
           # Assert the packages really contain all four binaries and fail the
           # job otherwise (prevents shipping an incomplete archive again).
+          # Capture listings first: "tar -tzf ... | grep -q" would make tar die
+          # with SIGPIPE, which pipefail turns into a spurious failure.
+          LINUX_LIST="$(tar -tzf "dist/stellavc-${VERSION}-linux-amd64.tar.gz")"
+          WIN_LIST="$(unzip -l "dist/stellavc-${VERSION}-windows-amd64.zip")"
           for bin in stellavc-server stellavc-client stellavc-bridge stellavcctl; do
-            tar -tzf "dist/stellavc-${VERSION}-linux-amd64.tar.gz" \
-              | grep -qx "stellavc-${VERSION}-linux-amd64/${bin}" \
+            grep -qx "stellavc-${VERSION}-linux-amd64/${bin}" <<< "$LINUX_LIST" \
               || { echo "ERROR: missing ${bin} in linux archive"; exit 1; }
-            unzip -l "dist/stellavc-${VERSION}-windows-amd64.zip" \
-              | grep -q "stellavc-${VERSION}-windows-amd64/${bin}.exe" \
+            grep -q "stellavc-${VERSION}-windows-amd64/${bin}.exe" <<< "$WIN_LIST" \
               || { echo "ERROR: missing ${bin}.exe in windows archive"; exit 1; }
           done
           echo "package contents:"
-          tar -tzf "dist/stellavc-${VERSION}-linux-amd64.tar.gz"
+          printf '%s\n' "$LINUX_LIST"
 
           (cd dist && sha256sum "stellavc-${VERSION}-linux-amd64.tar.gz" "stellavc-${VERSION}-windows-amd64.zip" > SHA256SUMS)
           cat dist/SHA256SUMS
