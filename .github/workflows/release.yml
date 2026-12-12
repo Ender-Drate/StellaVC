@@ -24,13 +24,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          # This repository uses the SHA-256 object format. Fetching a bare
-          # commit SHA ("+<sha>:refs/...") is rejected by GitHub for such
-          # repositories, so fetch all refs and check the commit out locally.
-          fetch-depth: 0
+      - name: Checkout (SHA-256 object format)
+        # actions/checkout initialises the workspace with the default SHA-1
+        # object format and then fails against this SHA-256 repository with
+        # "mismatched algorithms". Initialise explicitly and fetch refs.
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 --no-tags \
+            origin "+refs/heads/*:refs/remotes/origin/*"
+          git fetch --depth=1 --tags origin "+refs/tags/*:refs/tags/*" || true
+          git checkout --detach "${GITHUB_SHA}"
+          git log --oneline -1
 
       - name: Set up Go
         uses: actions/setup-go@v5
