@@ -115,6 +115,15 @@ func bootstrapStage(user *store.User, hasPasskey bool) string {
 	}
 }
 
+// bootstrapState loads the current onboarding stage for a user.
+func (a *Admin) bootstrapState(user *store.User) (string, error) {
+	creds, err := a.st.ListCredentials(user.ID)
+	if err != nil {
+		return "", err
+	}
+	return bootstrapStage(user, len(creds) > 0), nil
+}
+
 // ---------------------------------------------------------------------------
 // GET /bootstrap
 
@@ -172,8 +181,27 @@ func (a *Admin) bootstrapSubmit(w http.ResponseWriter, r *http.Request) {
 	action := r.PostFormValue("action")
 	backPath := "/bootstrap?token=" + url.QueryEscape(token)
 
+	// Enforce the onboarding order server-side, not only in the UI: the token
+	// alone must not be able to enrol a second factor before the password, or
+	// to consume the bootstrap record out of order.
+	stage, err := a.bootstrapState(user)
+	if err != nil {
+		a.renderPage(w, r, http.StatusInternalServerError, "error.html", "引导失败", "",
+			"", "无法读取账号状态", nil)
+		return
+	}
+	rejectStage := func(want, msg string) {
+		a.audit(r, "admin:"+user.ID, "auth.bootstrap.stage_reject", user.ID,
+			"stage="+stage+" want="+want+" ip="+clientIP(r))
+		a.redirectErr(w, r, backPath, msg)
+	}
+
 	switch action {
 	case "password":
+		if stage != "password" {
+			rejectStage("password", "密码已设置，如需重置请在本机用 stellavcctl 操作")
+			return
+		}
 		password := r.PostFormValue("password")
 		confirm := r.PostFormValue("password_confirm")
 		if len(password) < 8 {
@@ -199,6 +227,10 @@ func (a *Admin) bootstrapSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "totp-begin":
+		if stage != "secondfactor" {
+			rejectStage("secondfactor", "请先设置密码，再绑定 TOTP")
+			return
+		}
 		key, err := totp.Generate(totp.GenerateOpts{
 			Issuer:      "StellaVC",
 			AccountName: user.Username,
@@ -217,6 +249,10 @@ func (a *Admin) bootstrapSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "totp-confirm":
+		if stage != "secondfactor" {
+			rejectStage("secondfactor", "请先设置密码，再绑定 TOTP")
+			return
+		}
 		pending := a.getPendingTOTP(token)
 		if pending == nil {
 			a.redirectErr(w, r, backPath, "请先生成 TOTP 密钥")
@@ -246,9 +282,8 @@ func (a *Admin) bootstrapSubmit(w http.ResponseWriter, r *http.Request) {
 	case "finish":
 		// Only now may a session be created: password and a second factor must
 		// both be present.
-		creds, _ := a.st.ListCredentials(user.ID)
-		if bootstrapStage(user, len(creds) > 0) != "finish" {
-			a.redirectErr(w, r, backPath, "请先设置密码并绑定第二因素")
+		if stage != "finish" {
+			rejectStage("finish", "请先设置密码并绑定第二因素")
 			return
 		}
 		a.consumeBootstrap(key)
@@ -285,6 +320,19 @@ func (a *Admin) bootstrapPasskeyBegin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "bootstrap token invalid")
 		return
 	}
+	// The password is the first factor; a passkey may only be registered once
+	// it is set.
+	stage, err := a.bootstrapState(user)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "cannot load account state")
+		return
+	}
+	if stage != "secondfactor" {
+		a.audit(r, "admin:"+user.ID, "auth.bootstrap.stage_reject", user.ID,
+			"stage="+stage+" want=secondfactor ip="+clientIP(r))
+		writeJSONError(w, http.StatusConflict, "set the password before registering a passkey")
+		return
+	}
 	wu, err := a.waUserFor(user)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "cannot load account")
@@ -312,6 +360,17 @@ func (a *Admin) bootstrapPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 	user, err := a.st.GetUserByID(rec.UserID)
 	if err != nil {
 		writeJSONError(w, http.StatusUnauthorized, "bootstrap token invalid")
+		return
+	}
+	stage, err := a.bootstrapState(user)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "cannot load account state")
+		return
+	}
+	if stage != "secondfactor" {
+		a.audit(r, "admin:"+user.ID, "auth.bootstrap.stage_reject", user.ID,
+			"stage="+stage+" want=secondfactor ip="+clientIP(r))
+		writeJSONError(w, http.StatusConflict, "set the password before registering a passkey")
 		return
 	}
 	_, tokenHash := bootstrapKeys(token)
