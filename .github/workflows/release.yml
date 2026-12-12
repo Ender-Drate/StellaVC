@@ -26,6 +26,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # This repository uses the SHA-256 object format. Fetching a bare
+          # commit SHA ("+<sha>:refs/...") is rejected by GitHub for such
+          # repositories, so fetch all refs and check the commit out locally.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
