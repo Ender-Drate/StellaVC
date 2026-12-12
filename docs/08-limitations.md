@@ -21,7 +21,7 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 集成测试 | ✅ 覆盖：混合握手 TCP/UDP、classical-only、降级守卫（管理员授权）、pin 错误、未知 CA、设备吊销、运行中会话撤销、并发 50 流、订阅 200/410/no-store、令牌不回显、QUIC 包篡改被拒、重复（重放）包不影响会话、UDP 流式回退 | `test/e2e/*_test.go` |
 | 管理后台测试 | ✅ auth/webauthn/bootstrap/console 单测通过；另有真实 `stellavc-server serve` 冒烟：bootstrap→密码→TOTP→登录→dashboard，CLI 重置 TOTP 后旧会话立即 302 | `internal/admin/*_test.go` |
 | 独立审计 | ❌ **未做** | — |
-| 跨平台验证 | ⚠️ 仅 Windows 11 开发机 loopback 实测；linux/amd64 仅**交叉编译**通过，未在真实 Linux 上运行 | 00-design-brief.md §1 |
+| 跨平台验证 | ⚠️ Windows 11 loopback 实测；CI（`.github/workflows/release.yml`）在 `ubuntu-26.04` 上跑通 `go vet` + `go test ./...`（含 `test/e2e`）并原生构建 linux/amd64（run `48932549421`）；**仍未在物理 Linux 主机上做安装/systemd/真实网络性能验证** | `.github/workflows/release.yml`、`bench/results/` |
 | 版本管理 | ✅ 已 `git init` 并提交初始版本；二进制内 `version="1.0.0"` 为硬编码 | `git log` |
 
 ## 2. 与设计基线（00-design-brief.md）的偏差
