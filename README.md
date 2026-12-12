@@ -148,3 +148,4 @@ Nextin 基于 Clash/mihomo，只接受 Clash YAML / 节点 URI，**无法导入 
 | [docs/07-deployment-ops.md](docs/07-deployment-ops.md) | Linux 部署、升级、备份、故障排查 |
 | [docs/08-limitations.md](docs/08-limitations.md) | 未实现项与剩余风险 |
 | [docs/09-performance.md](docs/09-performance.md) | 性能测试方法、实测数据与开销分析 |
+| [docs/10-deployment-cookbook.md](docs/10-deployment-cookbook.md) | 场景化部署手册（单机/反代/NAT/云/容器/多实例/排障） |
