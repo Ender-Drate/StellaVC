@@ -271,11 +271,13 @@ func (a *Admin) checkCSRF(w http.ResponseWriter, r *http.Request, info *sessionI
 		return true
 	}
 	origin := r.Header.Get("Origin")
-	if origin == "" {
-		a.rejectCSRF(w, r, info, "missing origin")
-		return false
-	}
-	if !a.originAllowed(origin) {
+	// Browsers serialise an opaque origin as the literal "null" (sandboxed
+	// documents, some extension-injected UIs, unusual proxies). Such requests
+	// still have to satisfy the double-submit token below; the Origin check is
+	// an additional layer, not the only one. A missing Origin stays refused, and
+	// any *other* mismatching origin is still refused.
+	weakOrigin := origin == "null"
+	if !weakOrigin && !a.originAllowed(origin) {
 		a.rejectCSRF(w, r, info, "origin mismatch")
 		return false
 	}
@@ -305,6 +307,18 @@ func (a *Admin) checkCSRF(w http.ResponseWriter, r *http.Request, info *sessionI
 			a.rejectCSRF(w, r, info, "session mismatch")
 			return false
 		}
+	}
+	if weakOrigin {
+		actor := "anonymous"
+		if info != nil {
+			actor = info.actor()
+		}
+		shown := origin
+		if shown == "" {
+			shown = "<missing>"
+		}
+		a.audit(r, actor, "security.csrf.null_origin_allowed", r.URL.Path,
+			"origin="+sanitizeOrigin(shown)+" ip="+clientIP(r))
 	}
 	return true
 }
