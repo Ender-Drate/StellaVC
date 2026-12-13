@@ -31,6 +31,11 @@ type Profile struct {
 	Pin string `yaml:"pin" json:"pin"`
 	// Policy is hybrid-required, hybrid-preferred or classical-only.
 	Policy string `yaml:"policy" json:"policy"`
+	// Transport selects the data-plane transport: empty/quic (default) or h3.
+	Transport string `yaml:"transport,omitempty" json:"transport,omitempty"`
+	// TransportToken authorises the h3 transport for this device. It is a
+	// short-lived capability bound to the device certificate serial.
+	TransportToken string `yaml:"transport_token,omitempty" json:"transport_token,omitempty"`
 	// CAPEM is the deployment CA certificate (PEM).
 	CAPEM string `yaml:"ca_pem" json:"ca_pem"`
 	// CertPEM and KeyPEM are the device certificate and private key (PEM).
@@ -106,6 +111,14 @@ func (p *Profile) Validate() error {
 	}
 	if p.MTU < 1200 || p.MTU > 1452 {
 		return fmt.Errorf("client: mtu must be 1200..1452")
+	}
+	switch strings.ToLower(p.Transport) {
+	case "", "quic":
+		p.Transport = "quic"
+	case "h3", "http3":
+		p.Transport = "h3"
+	default:
+		return fmt.Errorf("client: transport must be quic or h3")
 	}
 	switch strings.ToLower(p.Padding.Mode) {
 	case "", "off":

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 
 	"stellavc/internal/store"
 	"stellavc/internal/svccrypto"
@@ -67,6 +68,11 @@ type Server struct {
 	tlsConf *tls.Config
 	quicCfg *quic.Config
 
+	h3        *http3.Server
+	h3conn    *net.UDPConn
+	h3addr    string
+	h3limiter *subLimiter
+
 	mu       sync.RWMutex
 	sessions map[[16]byte]*Session
 	byDevice map[string]map[[16]byte]struct{}
@@ -114,6 +120,8 @@ func New(cfg *Config, logger *slog.Logger) (*Server, error) {
 		sessions: make(map[[16]byte]*Session),
 		byDevice: make(map[string]map[[16]byte]struct{}),
 	}
+	h3lim := newSubLimiter(120, time.Minute)
+	s.h3limiter = h3lim
 	s.relayPool.New = func() any {
 		b := make([]byte, cfg.RelayBuffer)
 		return &b
@@ -155,6 +163,17 @@ func (s *Server) Policy() svccrypto.Policy { return s.pol }
 
 // Start begins listening. It returns once the listener is bound.
 func (s *Server) Start(ctx context.Context) error {
+	if s.cfg.Transport == "h3" {
+		addr, err := net.ResolveUDPAddr("udp", s.cfg.H3Listen)
+		if err != nil {
+			return fmt.Errorf("server: resolve h3_listen: %w", err)
+		}
+		conn, err := net.ListenUDP("udp", addr)
+		if err != nil {
+			return fmt.Errorf("server: listen h3: %w", err)
+		}
+		return s.StartH3On(ctx, conn)
+	}
 	ln, err := quic.ListenAddr(s.cfg.Listen, s.tlsConf, s.quicCfg)
 	if err != nil {
 		return err
@@ -176,6 +195,9 @@ func (s *Server) StartOn(ctx context.Context, conn net.PacketConn) error {
 
 // Addr returns the bound UDP address.
 func (s *Server) Addr() string {
+	if s.h3addr != "" {
+		return s.h3addr
+	}
 	if s.ln == nil {
 		return ""
 	}
@@ -184,6 +206,12 @@ func (s *Server) Addr() string {
 
 // Serve accepts connections until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context) error {
+	if s.h3 != nil {
+		// The http3 server serves connections in its own goroutines; block
+		// until the caller stops the process.
+		<-ctx.Done()
+		return nil
+	}
 	if s.ln == nil {
 		return errors.New("server: not started")
 	}
@@ -218,6 +246,12 @@ func (s *Server) Close() error {
 		s.mu.Unlock()
 		if s.ln != nil {
 			err = s.ln.Close()
+		}
+		if s.h3 != nil {
+			err = errors.Join(err, s.h3.Close())
+		}
+		if s.h3conn != nil {
+			err = errors.Join(err, s.h3conn.Close())
 		}
 		err = errors.Join(err, s.st.Close())
 	})

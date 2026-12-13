@@ -93,3 +93,29 @@ func TestDeviceCertLifecycleValidation(t *testing.T) {
 		t.Fatal("device_cert_ttl below 1h must be rejected")
 	}
 }
+func TestTransportValidation(t *testing.T) {
+	cfg := validBase()
+	cfg.Transport = ""
+	if err := cfg.Validate(); err != nil || cfg.Transport != "quic" {
+		t.Fatalf("empty transport must normalise to quic: %v / %q", err, cfg.Transport)
+	}
+	cfg = validBase()
+	cfg.Transport = "h3"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("h3 transport must validate: %v", err)
+	}
+	if cfg.H3Listen != "0.0.0.0:443" {
+		t.Fatalf("h3_listen default = %q", cfg.H3Listen)
+	}
+	bad := validBase()
+	bad.Transport = "wireguard"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("unknown transport must be rejected")
+	}
+	badListen := validBase()
+	badListen.Transport = "h3"
+	badListen.H3Listen = "no-port"
+	if err := badListen.Validate(); err == nil {
+		t.Fatal("invalid h3_listen must be rejected")
+	}
+}
