@@ -187,3 +187,34 @@ h3_listen: 0.0.0.0:443 # h3 模式默认值
 | CONNECT 无/错令牌、已吊销设备 | 401 ✅ |
 
 剩余（P1b）：客户端 `transport: h3` 集成（拨号 + SOCKS/HTTP 代理）、`--no-h3`/回退策略；P2：h2 CONNECT 回退、cover site 可配置、capsule context、指纹对齐与主动探测评估。
+## 6.3 P1b 客户端集成与 h3 vs QUIC 对比（2026-12-13）
+
+客户端已支持 `transport: h3`：
+
+- `internal/client/h3.go`：QUIC(h3) 拨号 → `http3.Transport.NewClientConn`；`CONNECT`（TCP 隧道）与 Extended CONNECT `:protocol=connect-udp`（datagram 隧道）；请求头自动附带 `X-Device-Id` 与 `Authorization: Bearer <transport_token>`；
+- `Client.Connect()` 统一建连入口；`DialTCP/DialUDP/Close/Hybrid/SessionID/Transport` 按传输分支；
+- `StreamConn`/`UDPConn` 增加通用连接适配，现有 SOCKS5/HTTP 代理代码零改动复用；
+- CLI `sellavc-client run` 使用 `Connect()` 并在日志输出 transport。
+
+e2e（`go test ./test/e2e -run TestH3ClientTunnel -v`）：h3 建连 1.6–2.1 ms；直连 TCP echo、HTTP CONNECT 代理、UDP CONNECT-UDP 全部通过。
+
+同环境对比（`NVP_H3BENCH=1 go test ./test/perf -run TestH3VsQUIC -v`，用户态损伤代理，单流上传，Windows loopback）：
+
+| 传输 | RTT | 握手 | 单流吞吐 | UDP 送达 |
+| --- | --- | --- | --- | --- |
+| QUIC（默认，mTLS） | 20 ms | 84.4 ms | 63.06 MB/s | 100% |
+| **h3**（令牌认证） | 20 ms | **41.9 ms** | 55.86 MB/s | 100% |
+| QUIC | 100 ms | 403.2 ms | 7.97 MB/s | 100% |
+| **h3** | 100 ms | **201.7 ms** | 7.88 MB/s | 100% |
+
+解读：
+
+- **h3 握手约为 QUIC 的一半**：h3 = TLS 1.3（1 RTT）+ 首个 CONNECT；默认 QUIC 传输额外包含 NVP HELLO/ACK 与客户端证书（≈4 RTT）。这是预期内的权衡：h3 profile 的认证强度低于 mTLS；
+- **吞吐**：20 ms 下 h3 低约 11%（HTTP/3 帧 + 每请求流开销），100 ms 下基本持平（-1%）；UDP 送达无损；
+- 以上为 loopback + 用户态损伤仿真，不代表真实 ISP；真实网络待有对端环境时复测。
+
+已知限制（写入 docs/08 待补）：
+
+- h3 隧道**不支持半关闭**（`CloseWrite` 为 no-op），对要求半关闭的协议可能延长连接；
+- CONNECT-UDP 目前按请求目标 1:1 关联，未实现 RFC 9298 capsule context；
+- 尚未实现 h2 CONNECT 回退（UDP 被封时）；cover site 为内置页；TP/端口/错误页指纹对齐与主动探测评估在 P2。

@@ -43,6 +43,7 @@ type Client struct {
 
 	mu   sync.Mutex
 	sess *Session
+	h3   *h3Client
 
 	hybridOnce atomic.Bool
 	bytesIn    atomic.Uint64
@@ -132,7 +133,31 @@ func New(prof *Profile, logger *slog.Logger) (*Client, error) {
 			Allow0RTT:                      false,
 		},
 	}
+	if prof.Transport == "h3" {
+		c.h3 = newH3Client(c)
+	}
 	return c, nil
+}
+
+// Transport reports the negotiated data-plane transport ("quic" or "h3").
+func (c *Client) Transport() string {
+	if c.h3 != nil {
+		return "h3"
+	}
+	return "quic"
+}
+
+// Connect establishes the data-plane connection (QUIC session or h3 dial).
+func (c *Client) Connect(ctx context.Context) error {
+	if c.h3 != nil {
+		if err := c.h3.dial(ctx); err != nil {
+			return err
+		}
+		c.handshakes.Add(1)
+		return nil
+	}
+	_, err := c.Session(ctx)
+	return err
 }
 
 // Profile returns the client profile.
@@ -270,18 +295,23 @@ func (c *Client) Session(ctx context.Context) (*Session, error) {
 // Close tears down the current session (if any). The client can be reused:
 // the next Session/Dial call establishes a fresh connection.
 func (c *Client) Close() error {
+	var err error
+	if c.h3 != nil {
+		err = c.h3.Close()
+	}
 	c.mu.Lock()
 	sess := c.sess
 	c.sess = nil
 	c.mu.Unlock()
-	if sess == nil {
-		return nil
+	if sess != nil {
+		sess.closed.Store(true)
+		err = errors.Join(err, sess.conn.CloseWithError(0, "client closed"))
 	}
-	sess.closed.Store(true)
-	return sess.conn.CloseWithError(0, "client closed")
+	return err
 }
 
-func (c *Client) invalidate(s *Session) {	c.mu.Lock()
+func (c *Client) invalidate(s *Session) {
+	c.mu.Lock()
 	if c.sess == s {
 		c.sess = nil
 	}
@@ -290,6 +320,9 @@ func (c *Client) invalidate(s *Session) {	c.mu.Lock()
 
 // SessionID returns the current session ID, if any.
 func (c *Client) SessionID() string {
+	if c.h3 != nil {
+		return "h3"
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.sess == nil {
@@ -300,6 +333,14 @@ func (c *Client) SessionID() string {
 
 // Hybrid returns whether the current session uses a hybrid key exchange.
 func (c *Client) Hybrid() bool {
+	if c.h3 != nil {
+		c.h3.mu.Lock()
+		defer c.h3.mu.Unlock()
+		if c.h3.conn == nil {
+			return false
+		}
+		return svccrypto.IsHybrid(c.h3.conn.ConnectionState().TLS.CurveID)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sess != nil && c.sess.Hybrid
@@ -345,9 +386,11 @@ func (c *Client) rekey(old *Session) {
 	// period.
 }
 
-// StreamConn is a proxied bidirectional stream.
+// StreamConn is a proxied bidirectional stream (QUIC stream or a generic
+// net.Conn used by the h3 transport).
 type StreamConn struct {
 	s     *quic.Stream
+	conn  net.Conn // non-nil for non-QUIC transports
 	r     *bufio.Reader
 	once  sync.Once
 	bytes *atomic.Uint64
@@ -355,6 +398,13 @@ type StreamConn struct {
 
 // Read implements io.Reader.
 func (sc *StreamConn) Read(p []byte) (int, error) {
+	if sc.conn != nil {
+		n, err := sc.conn.Read(p)
+		if n > 0 && sc.bytes != nil {
+			sc.bytes.Add(uint64(n))
+		}
+		return n, err
+	}
 	n, err := sc.r.Read(p)
 	if n > 0 && sc.bytes != nil {
 		sc.bytes.Add(uint64(n))
@@ -364,6 +414,13 @@ func (sc *StreamConn) Read(p []byte) (int, error) {
 
 // Write implements io.Writer.
 func (sc *StreamConn) Write(p []byte) (int, error) {
+	if sc.conn != nil {
+		n, err := sc.conn.Write(p)
+		if n > 0 && sc.bytes != nil {
+			sc.bytes.Add(uint64(n))
+		}
+		return n, err
+	}
 	n, err := sc.s.Write(p)
 	if n > 0 && sc.bytes != nil {
 		sc.bytes.Add(uint64(n))
@@ -373,23 +430,49 @@ func (sc *StreamConn) Write(p []byte) (int, error) {
 
 // Close closes both directions.
 func (sc *StreamConn) Close() error {
+	if sc.conn != nil {
+		sc.once.Do(func() { _ = sc.conn.Close() })
+		return nil
+	}
 	sc.once.Do(func() {
 		_ = sc.s.Close()
 	})
 	return nil
 }
 
-// CloseWrite half-closes the sending direction.
-func (sc *StreamConn) CloseWrite() error { return sc.s.Close() }
+// CloseWrite half-closes the sending direction. Non-QUIC transports may not
+// support half-close; the adapter then treats it as a no-op.
+func (sc *StreamConn) CloseWrite() error {
+	if sc.conn != nil {
+		if cw, ok := sc.conn.(interface{ CloseWrite() error }); ok {
+			return cw.CloseWrite()
+		}
+		return nil
+	}
+	return sc.s.Close()
+}
 
 // SetReadDeadline sets the read deadline on the underlying stream.
-func (sc *StreamConn) SetReadDeadline(t time.Time) error { return sc.s.SetReadDeadline(t) }
+func (sc *StreamConn) SetReadDeadline(t time.Time) error {
+	if sc.conn != nil {
+		return sc.conn.SetReadDeadline(t)
+	}
+	return sc.s.SetReadDeadline(t)
+}
 
 // SetWriteDeadline sets the write deadline on the underlying stream.
-func (sc *StreamConn) SetWriteDeadline(t time.Time) error { return sc.s.SetWriteDeadline(t) }
+func (sc *StreamConn) SetWriteDeadline(t time.Time) error {
+	if sc.conn != nil {
+		return sc.conn.SetWriteDeadline(t)
+	}
+	return sc.s.SetWriteDeadline(t)
+}
 
 // DialTCP opens a proxied TCP stream to target.
 func (c *Client) DialTCP(ctx context.Context, target wire.Addr) (*StreamConn, error) {
+	if c.h3 != nil {
+		return c.h3.dialTCP(ctx, target)
+	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		sess, err := c.Session(ctx)
@@ -478,12 +561,16 @@ type UDPConn struct {
 	dl     atomic.Int64 // read deadline in unix nanoseconds, 0 = none
 
 	stream *StreamConn // non-nil for the stream fallback
+	tunnel io.ReadWriteCloser // non-nil for non-QUIC transports (h3)
 	buf    []byte
 }
 
 // DialUDP opens a UDP association to target, preferring QUIC DATAGRAM and
 // falling back to length-framed streams when the peer lacks datagram support.
 func (c *Client) DialUDP(ctx context.Context, target wire.Addr) (*UDPConn, error) {
+	if c.h3 != nil {
+		return c.h3.dialUDP(ctx, target)
+	}
 	sess, err := c.Session(ctx)
 	if err != nil {
 		return nil, err
@@ -543,6 +630,9 @@ func (u *UDPConn) Write(p []byte) (int, error) {
 	if u.closed.Load() {
 		return 0, net.ErrClosed
 	}
+	if u.tunnel != nil {
+		return u.tunnel.Write(p)
+	}
 	if u.stream != nil {
 		if len(p) > 65535 {
 			return 0, fmt.Errorf("client: UDP payload too large")
@@ -570,6 +660,9 @@ func (u *UDPConn) Write(p []byte) (int, error) {
 
 // Read receives a datagram.
 func (u *UDPConn) Read(p []byte) (int, error) {
+	if u.tunnel != nil {
+		return u.tunnel.Read(p)
+	}
 	if u.stream != nil {
 		if d := u.dl.Load(); d != 0 {
 			_ = u.stream.SetReadDeadline(time.Unix(0, d))
@@ -616,6 +709,9 @@ func (u *UDPConn) SetReadDeadline(t time.Time) error {
 	} else {
 		u.dl.Store(t.UnixNano())
 	}
+	if dc, ok := u.tunnel.(net.Conn); ok {
+		return dc.SetReadDeadline(t)
+	}
 	return nil
 }
 
@@ -623,6 +719,9 @@ func (u *UDPConn) SetReadDeadline(t time.Time) error {
 func (u *UDPConn) Close() error {
 	if u.closed.Swap(true) {
 		return nil
+	}
+	if u.tunnel != nil {
+		return u.tunnel.Close()
 	}
 	if u.stream != nil {
 		return u.stream.Close()
