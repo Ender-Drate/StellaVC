@@ -83,6 +83,8 @@ trojan_enable: false          # 兼容平面默认关闭；依赖 internal/compa
 trojan_listen: 0.0.0.0:443
 clash_bridge: ""              # 可选：LAN 上 stellavc-bridge 的 host:port，用于渲染 Clash 节点
 transport: quic              # quic（默认）| h3（可选 HTTP/3 profile，见 docs/15）
+extra_endpoints: []           # 额外公开端点 host:port（写入 profile server_fallbacks）
+shaping: {pacing_ms: 0, jitter_ms: 0}  # 下发客户端的 UDP pacing/jitter（0=关闭）
 h3_listen: 0.0.0.0:443       # transport=h3 时的 UDP 监听（默认 0.0.0.0:443）
 cover_dir: ""                # 可选：h3/回退共用的静态站点目录（内置页为空时使用）
 cover_on_quic: true          # 默认 QUIC 端口对 h3 ALPN 探测返回 cover site
@@ -181,6 +183,9 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `h3_listen` | 空（h3 模式默认 `0.0.0.0:443`） | h3 的 UDP 监听地址 |
 | `fallback_listen` | 空 | HTTPS CONNECT over TLS 回退监听（TCP），仅 h3 模式可选 |
 | `fallback_public_addr` | 空 | 回退对外 URL（profile 的 `fallback_url`） |
+| `extra_endpoints` | 空 | 额外公开 `host:port` 端点（最多 16 个），写入 profile 的 `server_fallbacks` |
+| `shaping.pacing_ms` | `0` | 客户端 UDP 发送最小间隔（0..1000ms，0 关闭） |
+| `shaping.jitter_ms` | `0` | 客户端 UDP 每包随机延迟 0..N ms（0..1000） |
 | `cover_dir` | 空 | h3/回退共享的静态 cover site 目录（为空用内置页） |
 | `cover_on_quic` | `true` | 在默认 QUIC 端口上对 h3 ALPN 探测返回 cover site（VPN 仍走 mTLS） |
 | `h3_on_quic` | `false` | 允许在默认 QUIC 端口上使用 h3 CONNECT 隧道（默认关闭） |
@@ -197,7 +202,7 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `trojan_listen` | `0.0.0.0:443` | 兼容平面 TCP 监听 |
 | `trojan_password` | 空 | 兼容平面口令（≥16 字符） |
 
-**启动即失败（fail-closed）** 的条件（`Config.Validate`）：策略非法、监听地址非法、`state_dir` 为空、填充模式/桶值非法、MTU 越界、`rekey_after` 在 (0,1m)、`trojan_enable` 但无机监听/口令过短、`admin_listen` 非环回且未设 `admin_origin`、`transport` 非 quic/h3、`h3_listen`/`fallback_listen` 地址非法、`device_cert_ttl`/`device_renew_window` 越界或窗口大于 TTL、流控窗口/`relay_buffer` 越界。
+**启动即失败（fail-closed）** 的条件（`Config.Validate`）：策略非法、监听地址非法、`state_dir` 为空、填充模式/桶值非法、MTU 越界、`rekey_after` 在 (0,1m)、`trojan_enable` 但无机监听/口令过短、`admin_listen` 非环回且未设 `admin_origin`、`transport` 非 quic/h3、`h3_listen`/`fallback_listen` 地址非法、`device_cert_ttl`/`device_renew_window` 越界或窗口大于 TTL、流控窗口/`relay_buffer` 越界、`extra_endpoints` 非 host:port 或超过 16 个、`shaping` 取值超出 0..1000。
 
 ## 4. systemd 单元（服务端）
 
@@ -412,6 +417,19 @@ stellavc-server init ... --extra-sans "203.0.113.7"
 客户端 profile 中把 `server` 设为 `<公网IP>:8443`、`server_name` 设为同一 IP 即可；注意这会让服务端 IP 更直接地暴露在连接目标上（见 02 §3.3）。
 
 **定长填充**（`padding.mode: full`）：握手固定 1024B，所有 UDP 数据报固定 1200B；代价是小包开销显著（64B 载荷 → 1200B 线上数据报，约 18×）。TCP/QUIC 流内字节仍随业务变化，只降低包长分析价值，不消除。
+
+### 5.8 多端点故障切换与 UDP pacing
+
+**多端点**：`extra_endpoints: ["203.0.113.8:8443", "198.51.100.9:443"]` 会写入订阅 profile 的 `server_fallbacks`。客户端先试 `server`，单端点尝试上限 3s，失败后按顺序尝试 fallback；所有端点必须属于同一部署（同一 CA、`server_name`、pin），否则校验失败。
+
+```yaml
+# 服务端
+extra_endpoints: ["203.0.113.8:8443", "198.51.100.9:443"]
+# 客户端 profile 由订阅自动带出：
+# server_fallbacks: ["203.0.113.8:8443", "198.51.100.9:443"]
+```
+
+**UDP pacing/jitter**：profile 的 `shaping: {pacing_ms: 5, jitter_ms: 2}` 对**代理的 UDP 数据报发送**生效（QUIC DATAGRAM 与 h3 CONNECT-UDP 共用同一语义）：最小间隔 pacing、每包额外随机 0..jitter 延迟。它不作用于 TCP/QUIC 流，也不提供恒定速率；pacing=5ms 意味着单关联 UDP 速率上限约 200 包/秒，jitter 会增加平均延迟（约 jitter/2）。默认 0（关闭）。
 
 ## 6. 备份与恢复
 

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,14 +24,15 @@ import (
 // deliberately boring on the wire: ALPN h3, no client certificates, cover-site
 // requests and RFC 9298-style tunnels to a single server.
 type h3Client struct {
-	mu      sync.Mutex
-	conn    *quic.Conn
-	cc      *http3.ClientConn
-	prof    *Profile
-	tlsConf *tls.Config
-	log     *slog.Logger
-	bytesIn *atomic.Uint64
+	mu       sync.Mutex
+	conn     *quic.Conn
+	cc       *http3.ClientConn
+	prof     *Profile
+	tlsConf  *tls.Config
+	log      *slog.Logger
+	bytesIn  *atomic.Uint64
 	bytesOut *atomic.Uint64
+	endpoint string
 }
 
 func newH3Client(c *Client) *h3Client {
@@ -38,6 +40,33 @@ func newH3Client(c *Client) *h3Client {
 		prof: c.prof, tlsConf: c.tlsConf, log: c.log,
 		bytesIn: &c.bytesIn, bytesOut: &c.bytesOut,
 	}
+}
+
+func (h *h3Client) endpoints() []string {
+	eps := make([]string, 0, 1+len(h.prof.ServerFallbacks))
+	seen := make(map[string]struct{}, 1+len(h.prof.ServerFallbacks))
+	add := func(ep string) {
+		if ep == "" {
+			return
+		}
+		if _, ok := seen[ep]; ok {
+			return
+		}
+		seen[ep] = struct{}{}
+		eps = append(eps, ep)
+	}
+	add(h.prof.Server)
+	for _, ep := range h.prof.ServerFallbacks {
+		add(ep)
+	}
+	return eps
+}
+
+// Endpoint returns the h3 endpoint that is in use.
+func (h *h3Client) Endpoint() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.endpoint
 }
 
 func (h *h3Client) dial(ctx context.Context) error {
@@ -58,13 +87,26 @@ func (h *h3Client) dial(ctx context.Context) error {
 		MaxIncomingStreams:    64,
 		MaxIncomingUniStreams: 64,
 	}
-	conn, err := quic.DialAddr(ctx, h.prof.Server, tlsConf, qcfg)
-	if err != nil {
-		return fmt.Errorf("client: h3 dial: %w", err)
+	var lastErr error
+	for _, ep := range h.endpoints() {
+		attemptCtx, cancel := context.WithTimeout(ctx, dialAttemptTimeout)
+		conn, err := quic.DialAddr(attemptCtx, ep, tlsConf, qcfg)
+		cancel()
+		if err != nil {
+			lastErr = err
+			h.log.Warn("h3 endpoint failed; trying next", "endpoint", ep, "err", err)
+			continue
+		}
+		h.conn = conn
+		h.cc = (&http3.Transport{EnableDatagrams: true}).NewClientConn(conn)
+		h.endpoint = ep
+		h.log.Info("h3 connected", "endpoint", ep)
+		return nil
 	}
-	h.conn = conn
-	h.cc = (&http3.Transport{EnableDatagrams: true}).NewClientConn(conn)
-	return nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no endpoint configured")
+	}
+	return fmt.Errorf("client: h3 dial: %w", lastErr)
 }
 
 func (h *h3Client) Close() error {
@@ -139,7 +181,11 @@ func (h *h3Client) dialUDP(ctx context.Context, target wire.Addr) (*UDPConn, err
 	if err != nil {
 		return nil, err
 	}
-	return &UDPConn{tunnel: &h3Datagram{str: str}, ch: make(chan []byte, 1)}, nil
+	return &UDPConn{tunnel: &h3Datagram{
+		str:    str,
+		pacing: time.Duration(h.prof.Shaping.PacingMs) * time.Millisecond,
+		jitter: time.Duration(h.prof.Shaping.JitterMs) * time.Millisecond,
+	}, ch: make(chan []byte, 1)}, nil
 }
 
 // h3Tunnel adapts an HTTP/3 CONNECT request stream to net.Conn. Half-close is
@@ -166,8 +212,33 @@ func (t *h3Tunnel) CloseWrite() error                   { return nil }
 // h3Datagram adapts a CONNECT-UDP request stream to a datagram-oriented
 // connection: Write/Read map to HTTP/3 datagrams.
 type h3Datagram struct {
-	str *http3.RequestStream
-	dl  atomic.Int64 // read deadline in unix nanoseconds, 0 = none
+	str    *http3.RequestStream
+	dl     atomic.Int64 // read deadline in unix nanoseconds, 0 = none
+	pacing time.Duration
+	jitter time.Duration
+	sendMu sync.Mutex
+	last   time.Time
+}
+
+// pace applies the optional UDP pacing/jitter before a datagram send.
+func (d *h3Datagram) pace() {
+	if d.pacing <= 0 && d.jitter <= 0 {
+		return
+	}
+	d.sendMu.Lock()
+	defer d.sendMu.Unlock()
+	now := time.Now()
+	if d.pacing > 0 {
+		if next := d.last.Add(d.pacing); now.Before(next) {
+			time.Sleep(next.Sub(now))
+			now = time.Now()
+		}
+	}
+	if d.jitter > 0 {
+		time.Sleep(time.Duration(rand.Int63n(int64(d.jitter) + 1)))
+		now = time.Now()
+	}
+	d.last = now
 }
 
 func (d *h3Datagram) Read(p []byte) (int, error) {
@@ -185,6 +256,7 @@ func (d *h3Datagram) Read(p []byte) (int, error) {
 }
 
 func (d *h3Datagram) Write(p []byte) (int, error) {
+	d.pace()
 	if err := d.str.SendDatagram(p); err != nil {
 		return 0, err
 	}

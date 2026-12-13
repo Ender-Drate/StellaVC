@@ -112,6 +112,10 @@ func (s *Server) BuildProfile(dev *store.Device, subExpires time.Time) (*client.
 	prof.RenewHandle = s.st.Capability("renew", dev.ID, dev.Serial)
 	prof.Transport = s.cfg.Transport
 	prof.TransportToken = s.st.Capability("h3", dev.ID, dev.Serial)
+	if len(s.cfg.ExtraEndpoints) > 0 {
+		prof.ServerFallbacks = append([]string(nil), s.cfg.ExtraEndpoints...)
+	}
+	prof.Shaping = client.ShapingConfig{PacingMs: s.cfg.Shaping.PacingMs, JitterMs: s.cfg.Shaping.JitterMs}
 	if s.cfg.FallbackListen != "" {
 		prof.FallbackURL = s.fallbackURL()
 	}

@@ -36,6 +36,13 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 func (d Duration) MarshalYAML() (any, error) { return time.Duration(d).String(), nil }
 
 // PaddingConfig controls optional traffic shaping.
+// ShapingConfig configures optional application-level UDP pacing (advertised to
+// clients in the subscription profile).
+type ShapingConfig struct {
+	PacingMs int `yaml:"pacing_ms"`
+	JitterMs int `yaml:"jitter_ms"`
+}
+
 type PaddingConfig struct {
 	// Mode is off, handshake or buckets.
 	Mode string `yaml:"mode"`
@@ -106,7 +113,12 @@ type Config struct {
 	// FallbackPublicAddr is the public https URL advertised to clients for the
 	// fallback listener (default: https://<server_name>:<fallback port>).
 	FallbackPublicAddr string `yaml:"fallback_public_addr"`
-	// CoverDir optionally serves a static cover site from this directory for
+	// ExtraEndpoints are additional public host:port endpoints advertised in
+	// profiles as server_fallbacks (same deployment/CA/pin).
+	ExtraEndpoints []string `yaml:"extra_endpoints"`
+	// Shaping advertises optional client-side UDP pacing/jitter.
+	Shaping ShapingConfig `yaml:"shaping"`
+	// CoverDir optionally serves a static cover site' from this directory for
 	// GET requests on the h3 and fallback listeners.
 	CoverDir string `yaml:"cover_dir"`
 	// CoverOnQuic serves the h3 cover site on the default QUIC port to h3
@@ -291,6 +303,17 @@ func (c *Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("server: transport must be quic or h3")
+	}
+	for _, ep := range c.ExtraEndpoints {
+		if _, _, err := net.SplitHostPort(ep); err != nil {
+			return fmt.Errorf("server: extra_endpoints entry %q must be host:port: %w", ep, err)
+		}
+	}
+	if len(c.ExtraEndpoints) > 16 {
+		return fmt.Errorf("server: at most 16 extra_endpoints")
+	}
+	if c.Shaping.PacingMs < 0 || c.Shaping.PacingMs > 1000 || c.Shaping.JitterMs < 0 || c.Shaping.JitterMs > 1000 {
+		return fmt.Errorf("server: shaping pacing_ms/jitter_ms must be 0..1000")
 	}
 	// Device certificate lifetime and renewal window.
 	if c.DeviceCertTTL.Duration() == 0 {
