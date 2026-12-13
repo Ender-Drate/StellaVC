@@ -36,6 +36,9 @@ type Profile struct {
 	// TransportToken authorises the h3 transport for this device. It is a
 	// short-lived capability bound to the device certificate serial.
 	TransportToken string `yaml:"transport_token,omitempty" json:"transport_token,omitempty"`
+	// FallbackURL is the https endpoint used for HTTP/1.1 CONNECT over TLS
+	// when the h3 (UDP) transport is unreachable.
+	FallbackURL string `yaml:"fallback_url,omitempty" json:"fallback_url,omitempty"`
 	// CAPEM is the deployment CA certificate (PEM).
 	CAPEM string `yaml:"ca_pem" json:"ca_pem"`
 	// CertPEM and KeyPEM are the device certificate and private key (PEM).

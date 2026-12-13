@@ -100,6 +100,15 @@ type Config struct {
 	// H3Listen is the UDP listen address for the h3 transport (default
 	// 0.0.0.0:443 when transport is h3).
 	H3Listen string `yaml:"h3_listen"`
+	// FallbackListen enables the HTTP/1.1 CONNECT-over-TLS fallback listener
+	// (TCP). Used when UDP is blocked and h3 cannot be reached.
+	FallbackListen string `yaml:"fallback_listen"`
+	// FallbackPublicAddr is the public https URL advertised to clients for the
+	// fallback listener (default: https://<server_name>:<fallback port>).
+	FallbackPublicAddr string `yaml:"fallback_public_addr"`
+	// CoverDir optionally serves a static cover site from this directory for
+	// GET requests on the h3 and fallback listeners.
+	CoverDir string `yaml:"cover_dir"`
 	// DeviceCertTTL is the lifetime of a newly issued device certificate
 	// (default 30 days). Renewal replaces the certificate in place.
 	DeviceCertTTL Duration `yaml:"device_cert_ttl"`
@@ -267,6 +276,11 @@ func (c *Config) Validate() error {
 		}
 		if _, err := net.ResolveUDPAddr("udp", c.H3Listen); err != nil {
 			return fmt.Errorf("server: bad h3_listen: %w", err)
+		}
+		if c.FallbackListen != "" {
+			if _, err := net.ResolveTCPAddr("tcp", c.FallbackListen); err != nil {
+				return fmt.Errorf("server: bad fallback_listen: %w", err)
+			}
 		}
 	default:
 		return fmt.Errorf("server: transport must be quic or h3")

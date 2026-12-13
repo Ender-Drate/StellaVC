@@ -95,15 +95,7 @@ func (s *Server) h3Handler() http.Handler {
 		case http.MethodConnect:
 			s.h3Proxy(w, r)
 		case http.MethodGet, http.MethodHead:
-			if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				if r.Method == http.MethodGet {
-					_, _ = w.Write([]byte(h3CoverPage))
-				}
-				return
-			}
-			http.NotFound(w, r)
+			s.serveCover(w, r)
 		default:
 			w.Header().Set("Allow", "GET, HEAD, CONNECT")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

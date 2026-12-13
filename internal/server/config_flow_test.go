@@ -119,3 +119,15 @@ func TestTransportValidation(t *testing.T) {
 		t.Fatal("invalid h3_listen must be rejected")
 	}
 }
+func TestFallbackConfigValidation(t *testing.T) {
+	cfg := validBase()
+	cfg.Transport = "h3"
+	cfg.FallbackListen = "not-a-tcp-addr"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid fallback_listen must be rejected")
+	}
+	cfg.FallbackListen = "127.0.0.1:8444"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid fallback_listen rejected: %v", err)
+	}
+}

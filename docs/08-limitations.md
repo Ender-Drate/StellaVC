@@ -193,3 +193,8 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 - **无 h2 CONNECT 回退**：UDP 被封时 h3 不可用（回退在 P2）；
 - cover site 为内置静态页；QUIC transport parameters/端口/错误页的指纹对齐与主动探测评估尚未完成；
 - 不承诺不可识别：MASQUE 流量占比低、服务端 IP 与连接模式仍可被观测。
+## h3 回退与 cover site
+
+- 回退仅承载 TCP；SOCKS5 UDP ASSOCIATE 在回退模式下会明确失败；
+- `cover_dir` 由运维提供真实站点内容；不要放与产品相关的文件；
+- 未做 QUIC/ClientHello 指纹逐项对齐（uTLS/uquic 方案未引入）。
