@@ -76,6 +76,7 @@
 | `internal/svccrypto` | 证书生成/加载、SPKI 固定、CA 校验、吊销检查、TLS 组策略、密钥文件权限与擦除 | 标准库, quic-go |
 | `internal/server` | 会话管理、控制流状态机、数据流转换、UDP 关联表、设备签发与订阅 profile、审计事件 | wire, nvpcrypto, store, client |
 | `internal/client` | 拨号、握手、控制流、流/数据报封装、重连与 rekey、代理协议适配 | wire, nvpcrypto |
+| h3/MASQUE profile（可选） | `internal/server/h3.go`、`internal/server/fallback.go`、`internal/client/h3.go`、`internal/client/fallback.go`：HTTP/3 CONNECT/CONNECT-UDP、cover site、能力令牌认证、HTTPS CONNECT 回退 | 见 [15-h3-masque-design.md](./15-h3-masque-design.md) |
 | `internal/store` | SQLite schema、迁移、用户/设备/令牌/审计哈希链 | modernc.org/sqlite |
 | `internal/admin` | Web 后台：Passkey/TOTP 登录、CSRF、Cookie、会话、限速、审计 | store, nvpcrypto |
 | `internal/control` | 本地控制协议（JSON 行协议、按 OS peer 身份鉴权、命令路由）；`stellavcctl` 客户端 | store, server（经接口） |
@@ -203,6 +204,7 @@
 | 入口 | 默认绑定 | 鉴权 | 实现状态 |
 | --- | --- | --- | --- |
 | QUIC 数据面 | `0.0.0.0:8443/udp` | TLS 1.3 + mTLS + ALPN `stellavc/1` | ✅ `internal/server` |
+| h3 数据面（可选） | `transport: h3` 时 `h3_listen`（默认 `0.0.0.0:443/udp`）；可选 `fallback_listen`（TCP TLS） | TLS 1.3 + ALPN `h3` + 设备能力令牌（默认关闭） | ✅ `internal/server/h3.go`、`fallback.go`（见 15） |
 | 管理后台 | `127.0.0.1:8081/tcp`（生产经 TLS 反代） | Passkey（UV required）或 口令+Argon2id+TOTP | ✅ `internal/admin`（含内嵌模板/静态资源） |
 | 订阅 HTTP | `127.0.0.1:8082/tcp`，路径 `/api/v1/sub/{token}[/{yaml,json,clash}]`、`/healthz` | 订阅令牌（高熵、哈希存储、30/min/IP 限速） | ✅ `internal/server/subscription.go` |
 | 本地控制 | `<state_dir>/control.sock`（Linux）/命名管道（Windows） | SO_PEERCRED uid / 管道 DACL | ✅ `internal/control` |

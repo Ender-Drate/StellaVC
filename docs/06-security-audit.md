@@ -391,3 +391,9 @@ nft list ruleset | grep -E '8443|stellavc' || iptables -S | grep 8443
 - OWASP ASVS — https://owasp.org/www-project-application-security-verification-standard/
 - quic-go — https://pkg.go.dev/github.com/quic-go/quic-go
 - RFC 8446 TLS 1.3 — https://www.rfc-editor.org/rfc/rfc8446
+
+## 13. 版本范围说明（v1.1+）
+
+- 本文的审计方法、自测清单与独立审计要求以 v1.0.x 的默认传输（QUIC + mTLS）与管理工作台为基线；
+- v1.1 新增的可选 h3/MASQUE 传输（`transport: h3`）、HTTPS CONNECT 回退、设备证书续期端点属于**增量代码**，目前只有仓库内单测/e2e 与实测（见 14、15），**尚未纳入独立第三方审计范围**；
+- 设备吊销/到期在两条传输上的强制执行（v1.1.1）有回归测试（`TestH3ExpiredDeviceRejected`、`TestH3TunnelClosedOnRevoke`、`TestDeviceExpiryRejectsQUIC` 等），但同样不替代独立审计。

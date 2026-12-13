@@ -536,7 +536,7 @@ nmap -6 -sU -p 8443 vpn.example.com
 
 ```bash
 # 构建（仓库根目录）
-docker build -f deploy/docker/Dockerfile -t stellavc:1.0.0 .
+docker build -f deploy/docker/Dockerfile -t stellavc:1.1.1 .
 # 或 compose
 docker compose -f deploy/docker/compose.yaml build
 
@@ -546,7 +546,7 @@ sudo chown 65532:65532 deploy/docker/state
 sudo chmod 700 deploy/docker/state
 
 # 首次初始化（一次性容器）
-docker run --rm -v "$PWD/deploy/docker/state:/var/lib/stellavc" stellavc:1.0.0 \
+docker run --rm -v "$PWD/deploy/docker/state:/var/lib/stellavc" stellavc:1.1.1 \
   init --state-dir /var/lib/stellavc \
   --server-name vpn.example.com --policy hybrid-required \
   --public-addr vpn.example.com:8443 \
@@ -611,7 +611,7 @@ spec:
     spec:
       containers:
         - name: stellavc
-          image: stellavc:1.0.0   # 需先自行构建/推送镜像（见 §8.2）
+          image: stellavc:1.1.1   # 需先自行构建/推送镜像（见 §8.2）
           args: ["serve", "--state-dir", "/var/lib/stellavc"]
           ports:
             - {containerPort: 8443, protocol: UDP}
@@ -809,8 +809,8 @@ sudo -u stellavc stellavcctl --state-dir /var/lib/stellavc device list
 | --- | --- | --- | --- |
 | 部署 CA | `pki/ca.crt`/`ca.key` | 10 年 | 换 CA = 重签服务端 + **全部设备证书** + 更新所有 profile |
 | 服务端证书 | `pki/server.crt`/`server.key` | **1 年** | pin 是 SPKI SHA-256：换密钥即换 pin |
-| 设备证书 | 服务端 DB + profile | `device create --ttl-hours` 默认 2160h（90 天） | 吊销/重签 |
-| 订阅令牌 | 服务端 DB（哈希） | 90 天（创建时固定 90 天） | 与证书独立 |
+| 设备证书 | 服务端 DB + profile | 默认 `device_cert_ttl` = 720h（30 天），可由 `device create --ttl-hours` 覆盖 | 到期前能力句柄自动续期；吊销/到期强制生效（含在线会话/隧道） |
+| 订阅令牌 | 服务端 DB（哈希） | 创建时默认 90 天（与证书独立，建议与设备 TTL 对齐） | 与证书独立；吊销订阅不吊销设备 |
 
 ### 14.2 服务端证书续期：先理解 pin 的坑
 
@@ -1286,7 +1286,7 @@ sudo cp -a /var/lib/stellavc/db/stellavc.db /root/audit-broken-$(date +%F).db
 
 - [ ] 管理后台 `admin_listen` 仅 `127.0.0.1`；或反代 + 仅内网/SSO，绝不裸奔公网。
 - [ ] SSH：仅密钥登录，禁 root 密码登录，fail2ban（可选）。
-- [ ] 防火墙只开 UDP/8443（+ 可选 TCP/443 兼容平面），其余默认拒绝。
+- [ ] 防火墙只开 UDP/8443（+ 可选 TCP/443 兼容平面）；若启用 h3，再开 UDP/443 与可选 TCP 回退端口，其余默认拒绝。
 - [ ] `state_dir` 0700、`master.key`/`pki/*.key` 0600、属主服务用户。
 - [ ] `policy: hybrid-required`（生产）；`classical-only` 仅排障。
 - [ ] 客户端 pin 通过**带外渠道**核验（不依赖同一订阅链接）；profile 0600。
@@ -1296,7 +1296,7 @@ sudo cp -a /var/lib/stellavc/db/stellavc.db /root/audit-broken-$(date +%F).db
 - [ ] 不启用 `trojan_enable`，除非确实需要 Nextin 兼容；启用则高熵口令 + 独立端口 + 监控。
 - [ ] 桥（`stellavc-bridge`）只绑内网 IP + 防火墙限制网段；**不**映射公网。
 - [ ] 定期升级依赖与二进制；关注 `govulncheck`（见 06）。
-- [ ] 时钟同步；证书到期监控（服务端 1 年/设备 90 天）。
+- [ ] 时钟同步；证书到期监控（服务端 1 年/设备默认 30 天；客户端自动续期，仍需监控续期失败）。
 - [ ] 明确告知用户：不是匿名网络，服务端知道目标地址（02）。
 - [ ] 未做独立安全审计 → 不对外宣称“安全/后量子安全”。
 
@@ -1388,12 +1388,12 @@ sudo systemctl start stellavc-server
 
 | 事件 | 操作（全部本机/SSH 特权 CLI） |
 | --- | --- |
-| 入职 | `stellavcctl device create --user alice --name laptop --ttl-hours 2160` → 安全交付订阅 URL |
+| 入职 | `stellavcctl device create --user alice --name laptop`（默认 30 天，可 `--ttl-hours` 覆盖）→ 安全交付订阅 URL |
 | 新设备 | 同上（每设备一证书，禁止共用 profile） |
-| 设备丢失 | `stellavcctl device revoke <id>`（立即断 TLS 会话 + 吊销订阅）→ 重新签发 |
-| 离职 | `device list` 找到其设备逐一 `device revoke`；`admin disable <user>`；`sessions revoke <user>` |
+| 设备丢失 | `stellavcctl device revoke --device <id>`（立即断 QUIC 会话 + h3/回退隧道 + 吊销订阅）→ 重新签发 |
+| 离职 | `device list` 找到其设备逐一 `device revoke --device <id>`；`admin disable <user>`；注意 **admin disable 不会吊销设备**，须先 revoke 设备 |
 | 管理员新增 | `stellavcctl admin init <user>` → 一次性 bootstrap → 绑定 Passkey/TOTP |
-| 管理员禁用 | `stellavcctl admin disable <user>`（同时踢 web + VPN 会话） |
+| 管理员禁用 | `stellavcctl admin disable <user>`（踢掉 web + VPN 会话；**不吊销设备**，设备仍可用新连接重连，需要时先 `device revoke`） |
 | 忘记 TOTP | `stellavcctl auth reset-totp <user>` → 重新绑定 |
 | Passkey 丢失 | `stellavcctl auth reset-passkeys <user>` → 重新注册 |
 | 全部凭据丢失/疑似泄漏 | `stellavcctl auth reset-all <user>`（要求输入 `RESET`）→ `admin init` 重新引导 |
@@ -1510,7 +1510,28 @@ stellavcctl [--state-dir DIR] [--yes] <command>
 | OpenWrt procd 启动脚本 | **未实测** | 无 OpenWrt 设备 |
 | 云厂商 UDP LB / 容器 UDP 映射 | **未实测** | 无对应环境 |
 
-## 28. 参考
+## 28. 场景 25：可选 h3/MASQUE 传输（v1.1+）
+
+适用：默认 UDP 8443 被 DPI 干扰/封锁、但允许 UDP/443 的场景。**默认不启用**，保持 `transport: quic`。
+
+| 步骤 | 操作 |
+| --- | --- |
+| 1 | 服务端配置 `transport: h3`、`h3_listen: 0.0.0.0:443`；可选 `cover_dir`、`fallback_listen` + `fallback_public_addr` |
+| 2 | 重启服务；`ss -lnup` 确认 UDP/443 监听；日志无报错 |
+| 3 | 安全组/防火墙放行 UDP/443；启用回退时另放行 TCP `fallback_listen` 端口 |
+| 4 | 客户端重新拉取订阅（profile 含 `transport`/`transport_token`/`fallback_url`） |
+| 5 | `stellavc-client run`：日志应显示 `transport=h3`；封 UDP 后应显示 `transport=h3-fallback` |
+| 6 | 验证：`curl --http3 https://<域名>:443/` 应返回 cover page；无令牌 CONNECT 应 401 |
+
+注意：
+
+- h3 用 TLS 内能力令牌认证，**强度低于默认 mTLS**；设备吊销/到期仍会强制生效（新连接拒绝、隧道关闭）；
+- 回退为 **HTTP/1.1 CONNECT over TLS**，仅承载 TCP（UDP 明确失败），h3 探测失败到回退约 3 秒；
+- `cover_dir` 必须是真实站点内容，不含任何产品标识；`/` 返回 `index.html`，无目录列表；
+- 不承诺不可识别：CONNECT-UDP 未实现 RFC 9298 capsule context、无半关闭、无 uTLS/QUIC 参数逐项对齐；
+- 排障：确认 UDP/443 真实可达、`transport: h3` 已生效、设备证书/订阅有效、客户端版本 ≥ v1.1.0。
+
+## 29. 参考
 
 - [07-deployment-ops.md](./07-deployment-ops.md) 基础部署/运维/备份/升级细节
 - [08-limitations.md](./08-limitations.md) 未实现项与剩余风险（TUN、rekey、ACL 等）

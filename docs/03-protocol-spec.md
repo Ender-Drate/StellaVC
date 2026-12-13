@@ -54,6 +54,12 @@ UDP / IP
 3. 服务端在收到合法 `HELLO` 前**不得**处理任何数据流/数据报；数据流必须等到 `HELLO_ACK` 之后才被接受（客户端负责顺序）。
 4. `HELLO` 校验失败（magic/版本/策略/能力位/填充声明）时，服务端**不发送** `HELLO_ACK`，直接以 QUIC 应用错误码关闭（见 §9）。v1 服务端只在成功时发送 `HELLO_ACK(status=0)`。
 
+## 1.1 传输 profile 边界（v1.1+）
+
+本文描述的是**默认传输**：QUIC v1 + TLS 1.3（ALPN `stellavc/1`）+ mTLS + StellaVC 控制帧（HELLO/HELLO_ACK/OPEN/…）。
+
+v1.1 起另有**可选**的 h3/MASQUE profile（`transport: h3`，默认关闭）：它使用 HTTP/3（ALPN `h3`）、HTTP/3 `CONNECT` 与 Extended CONNECT `:protocol=connect-udp`，**不使用**本文定义的 StellaVC 控制帧；设备认证改为 TLS 内能力令牌，服务端证书/CA/pin 体系沿用。该 profile 的线格式、认证与回退语义见 [15-h3-masque-design.md](./15-h3-masque-design.md)，**不属于本文的字节级规范**。
+
 ## 2. 控制帧通用格式
 
 控制流上所有帧（含数据流的 `OPEN`/`OPEN_REPLY` 首帧）使用统一封装：

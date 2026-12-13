@@ -6,7 +6,7 @@
 
 ## 0. 一句话结论
 
-StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用系统**：QUIC + TLS 1.3 混合后量子密钥交换、mTLS 双向认证、TCP/UDP 代理（DATAGRAM 与流式回退）、订阅、Passkey/TOTP 管理后台、本机 CLI、可选的 Trojan 兼容平面都已实现；但**未做独立安全审计**、**无 TUN/系统级接管与 kill switch**、**无流量混淆/匿名性**、**长期身份不抗量子**，并仍有若干必须由部署方/审计方确认的缺口（§3）。对外只能定位为“实验性/内部使用，发布前需独立审计”。
+StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用系统**：QUIC + TLS 1.3 混合后量子密钥交换、mTLS 双向认证、TCP/UDP 代理（DATAGRAM 与流式回退）、订阅、设备证书生命周期（30 天 + 续期 + 吊销/到期强制执行）、Passkey/TOTP 管理后台、本机 CLI、**可选的 h3/MASQUE 抗 DPI 传输 profile（令牌认证，默认关闭）**、可选的 Trojan 兼容平面都已实现；但**未做独立安全审计**、**无 TUN/系统级接管与 kill switch**、**默认传输无流量混淆/匿名性（可选 h3 profile 只降低明显特征，不承诺不可识别）**、**长期身份默认仍为 Ed25519（ML-DSA 仅有 spike API，未接配置）**，并仍有若干必须由部署方/审计方确认的缺口（§3）。对外只能定位为“实验性/内部使用，发布前需独立审计”。
 
 ## 1. 验证与证据（写作时快照）
 
@@ -23,6 +23,8 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 独立审计 | ❌ **未做** | — |
 | 跨平台验证 | ⚠️ Windows 11 loopback 实测；CI（`.github/workflows/release.yml`）在 `ubuntu-26.04` 上跑通 `go vet` + `go test ./...`（含 `test/e2e`）并原生构建 linux/amd64（run `48932549421`）；**仍未在物理 Linux 主机上做安装/systemd/真实网络性能验证** | `.github/workflows/release.yml`、`bench/results/` |
 | 版本管理 | ✅ 版本由 release workflow 通过 `-ldflags "-X main.version=<tag>"` 注入；本地 `go build` 默认显示 `dev` | `stellavc-server version` |
+| h3/MASQUE 传输 | ✅ 可选 `transport: h3`：ALPN h3、CONNECT/CONNECT-UDP、cover site、能力令牌、HTTPS CONNECT 回退；实测握手 1.0ms/4.6KB、TCP 208MB/s、UDP RTT 92µs（loopback） | [15-h3-masque-design.md](./15-h3-masque-design.md) §6 |
+| 证书生命周期 | ✅ 默认 30 天、能力句柄续期、客户端启动自动续期；吊销/到期在 QUIC/h3/回退上强制生效（新连接拒绝、在线会话/隧道关闭） | [14-certificate-lifecycle.md](./14-certificate-lifecycle.md) |
 
 ## 2. 与设计基线（00-design-brief.md）的偏差
 
@@ -67,19 +69,19 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 连接限速/单 IP 并发限制 | 未实现；`max_connections` 仅按活跃会话数粗略上限 | 单设备可打满服务端资源；需前置防火墙/反代限速 |
 | 域名 IDNA/字符校验 | 未实现（wire 只校验长度） | 非 ASCII 域名行为不确定 |
 | 版本 minor / 版本协商帧 | 未实现 | 破坏性变更只能换 ALPN |
-| 反审查/流量伪装 | 未实现（无 ECH/域前置/指纹伪装/恒定速率/cover traffic） | 可被 DPI/主动探测识别；IP/端口可被封 |
+| 反审查/流量伪装 | **部分实现**：可选 h3/MASQUE profile（ALPN h3、cover site、HTTPS CONNECT 回退）；仍无 ECH/uTLS/QUIC 参数逐项对齐/恒定速率/多跳 | 默认传输仍可被 DPI/主动探测识别；h3 profile 只降低明显特征，**不承诺不可识别**；见 15 |
 
 ### 3.3 密码学与身份
 
 | 缺口 | 状态 | 影响 |
 | --- | --- | --- |
-| 长期身份 PQ（ML-DSA 证书） | **未实现**；仅 Ed25519 | 量子对手可伪造身份签名（会话密钥仍混合安全）；迁移路线见 02 §5.4 |
+| 长期身份 PQ（ML-DSA 证书） | **底层 API 已 spike 验证，未接配置/CLI**（默认仍 Ed25519） | 量子对手可伪造 Ed25519 身份签名（会话密钥仍混合安全）；切换代价见 13 |
 | 双证书/双签名过渡 | 未实现 | 无法渐进迁移 |
 | CRL/OCSP | 未实现 | 吊销只在服务端握手时查库；客户端不检查服务端吊销 |
 | CA 私钥离线 | 非默认（`init` 把 `ca.key` 写在 state_dir/pki） | 默认 CA 与在线服务同机，需运维手工离线化 |
 | 服务端证书多 pin/过渡 | 未实现 | 换服务端证书（SPKI 变化）会一次性断掉所有未更新 profile 的客户端 |
 | 密钥内存擦除 | 未实现（Go GC 限制） | 进程内存 dump 可取密钥；不宣称“内存安全” |
-| 证书有效期自动轮换 | 未实现 | 服务端证书 1 年、设备证书默认 90 天，需手工重签 |
+| 证书有效期自动轮换 | **设备证书部分实现**：默认 30 天 + 能力句柄续期 + 客户端启动自动续期；**服务端证书仍需手工**（CA 离线时同理） | 设备证书泄漏窗口缩短；服务端换证仍会改变 SPKI/pin，需要同步更新客户端 |
 
 ### 3.4 管理后台与 CLI
 
@@ -115,7 +117,7 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 订阅 URL 令牌在路径中 | 设计如此 | 反代/访问日志必须脱敏；`no-store` 已设置 |
 | `stellavc-client fetch` | `--insecure` 可关校验（有警告）；最低 TLS 1.2 | 供应链/中间人风险由操作者承担 |
 | Clash/Nextin 渲染 | ✅ 已实现（trojan 兼容节点或 socks5 桥节点；trojan fingerprint 为**证书 DER SHA-256**，非 SPKI） | **Nextin 不能原生导入 StellaVC 协议**；只能桥接或走弱身份 Trojan 兼容平面（见 04-nextin.md） |
-| Trojan 兼容平面 | ✅ 已实现（标准协议、TLS1.3 only、策略一致的混合组、口令常量时间比较、TCP/UDP、连接/失败限速）；**与 mihomo v1.19.34（Nextin 内核）互操作实测 PASS**：`X25519MLKEM768`、HTTP 200、UDP 回显 | 身份为**共享口令**：无逐设备身份、无吊销、可被在线猜测（有限速）；无 masquerade/HTTPS 回落；UDP 无 FRAG；每 IP 限速阈值为内置常量。默认关闭，弱于 StellaVC。若客户端 Go<1.24 则 hybrid-required 下握手失败（设计如此） |
+| Trojan 兼容平面 | ✅ 已实现（标准协议、TLS1.3 only、策略一致的混合组、口令常量时间比较、TCP/UDP、连接/失败限速）；**与 mihomo v1.19.34（Nextin 内核）互操作实测 PASS**：`X25519MLKEM768`、HTTP 200、UDP 回显 | 身份为**共享口令**：无逐设备身份、无吊销、可被在线猜测（有限速）；**吊销设备/订阅不会使它失效（安全旁路）**；无 masquerade/HTTPS 回落；UDP 无 FRAG；每 IP 限速阈值为内置常量。默认关闭，弱于 StellaVC。若客户端 Go<1.24 则 hybrid-required 下握手失败（设计如此） |
 | `stellavc-bridge` LAN 暴露 | 实现有 `--allow-lan` 门禁 + 警告 | 无认证 SOCKS5；LAN 内任何设备可用 |
 
 ### 3.7 测试、审计与发布
@@ -131,6 +133,16 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 供应链（签名发布/SBOM） | 无签名、无 SBOM 产物 |
 | 漏洞响应通道 | 文档已写（06 §12），未建立实际通道 |
 
+### 3.8 吊销、订阅与访问语义（易踩的边界）
+
+| 操作 | 实际效果 | 注意 |
+| --- | --- | --- |
+| `device revoke` | 设备置为 revoked；新连接（QUIC/h3/回退）拒绝；在线 QUIC 会话、h3/回退隧道关闭；该设备订阅一并吊销 | 这才是"切断某台设备访问"的正确操作 |
+| `sub revoke` / 后台撤销订阅 | 只让订阅 URL 失效（停止下发 profile）；**不吊销设备证书**，设备在证书有效期内仍可连接 | 需要同时 `device revoke` 才能断访问 |
+| `admin disable <user>` | 只禁用管理后台登录；**不吊销该用户的 VPN 设备**，也不关闭其 VPN 会话 | 禁用管理员前先评估其设备；后续版本可考虑级联（未实现） |
+| 订阅过期 | h3/回退拒绝（要求有效订阅）；QUIC **不检查**订阅（设备证书即授权） | 两条传输的授权模型不同，见 14 §10 |
+| Trojan 兼容平面 | 共享口令，与设备/订阅无关 | 吊销设备/订阅后仍可连接；不用的场景请关闭 |
+
 ## 4. 剩余风险（接受并记录）
 
 1. **流量分析**：加密≠不可识别；包长/时序/连接存在性仍暴露。
@@ -144,6 +156,9 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 9. **rekey 断连**：默认 1 小时一次强制重连，长连接中断。
 10. **兼容平面弱身份**：Trojan 共享口令一旦泄漏即全体可用；只能作为兼容过渡。
 11. **单机 SQLite**：单写者、无横向扩展；大规模多用户未验证。
+12. **h3 profile 认证降级**：可选 h3 用 TLS 内令牌替代客户端证书，强度低于默认 mTLS；且只降低明显流量特征，不承诺不可识别。
+13. **兼容平面旁路**：Trojan 兼容平面为全局口令，吊销设备/订阅不会中断它；不需要时关闭。
+14. **订阅≠访问授权（QUIC）**：默认 QUIC 只看设备证书；要"订阅到期即断访问"需改用 h3 或后续增加订阅校验。
 
 ## 5. 平台支持矩阵（诚实版）
 
@@ -171,7 +186,9 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 ## 7. 重新评估触发条件
 
 - 完成独立审计 / 修复 Critical/High 后；
-- 实现 TUN、kill switch、流量伪装、ML-DSA 身份、出口 ACL 后；
+- 实现 TUN、kill switch、出口 ACL 后；
+- 完成 h3 指纹逐项对齐（uTLS/QUIC 参数）、RFC 9298 capsule context 后；
+- 接入 ML-DSA 身份配置/CLI 后；
 - 修改 rekey、ALPN/版本、填充、UDP 分片策略后；
 - 依赖大版本升级（quic-go、Go crypto/tls、modernc/sqlite、go-webauthn、pquerna/otp）；
 - 发生安全事件/漏洞披露；
@@ -190,8 +207,9 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 - **认证强度低于默认传输**：h3 模式不使用客户端证书，改用 TLS 内的短周期能力令牌；设备私钥不参与认证，令牌泄露窗口受证书续期周期限制；
 - **不支持半关闭**：隧道 `CloseWrite` 为 no-op，依赖半关闭的协议可能延迟结束；
 - **CONNECT-UDP 未实现 RFC 9298 capsule context**：当前按请求目标 1:1 关联；
-- **无 h2 CONNECT 回退**：UDP 被封时 h3 不可用（回退在 P2）；
-- cover site 为内置静态页；QUIC transport parameters/端口/错误页的指纹对齐与主动探测评估尚未完成；
+- **回退为 HTTP/1.1 CONNECT over TLS（非 h2）**：仅承载 TCP，UDP 会明确失败；h3 探测失败到回退有约 3 秒延迟；
+- cover site 可用 `cover_dir` 配置真实站点（默认内置页）；QUIC transport parameters/ClientHello（uTLS）指纹对齐与主动探测对抗评估尚未完成；
+- 吊销/到期已强制生效（新连接拒绝，在线隧道/会话关闭）；但 h3 额外要求"存在有效订阅"，与 QUIC 的授权模型不同；
 - 不承诺不可识别：MASQUE 流量占比低、服务端 IP 与连接模式仍可被观测。
 ## h3 回退与 cover site
 

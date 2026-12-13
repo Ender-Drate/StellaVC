@@ -82,6 +82,18 @@ log_level: info
 trojan_enable: false          # 兼容平面默认关闭；依赖 internal/compat
 trojan_listen: 0.0.0.0:443
 clash_bridge: ""              # 可选：LAN 上 stellavc-bridge 的 host:port，用于渲染 Clash 节点
+transport: quic              # quic（默认）| h3（可选 HTTP/3 profile，见 docs/15）
+h3_listen: 0.0.0.0:443       # transport=h3 时的 UDP 监听（默认 0.0.0.0:443）
+cover_dir: ""                # 可选：h3/回退共用的静态站点目录（内置页为空时使用）
+fallback_listen: ""          # 可选：HTTPS CONNECT 回退（TCP TLS），如 0.0.0.0:8445
+fallback_public_addr: ""     # 回退对外 URL，如 https://vpn.example.com:8445
+device_cert_ttl: 720h        # 设备证书有效期（默认 30 天，1h..8760h）
+device_renew_window: 168h    # 到期前可续期窗口（默认 7 天，1m..device_cert_ttl）
+initial_stream_window: 524288
+max_stream_window: 8388608
+initial_connection_window: 2097152
+max_connection_window: 33554432
+relay_buffer: 32768
 ```
 
 ### 2.4 初始化状态目录（只做一次）
@@ -163,13 +175,25 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `mtu` | `1280` | 初始 QUIC 包大小（1200..1452） |
 | `max_streams` | `512` | 每连接并发流上限 |
 | `max_connections` | `0` | 并发连接上限（0=不限；>0 时按活跃会话拒绝新连接） |
+| `transport` | `quic` | `quic`（默认，StellaVC/1 + mTLS）或 `h3`（可选 HTTP/3 profile） |
+| `h3_listen` | 空（h3 模式默认 `0.0.0.0:443`） | h3 的 UDP 监听地址 |
+| `fallback_listen` | 空 | HTTPS CONNECT over TLS 回退监听（TCP），仅 h3 模式可选 |
+| `fallback_public_addr` | 空 | 回退对外 URL（profile 的 `fallback_url`） |
+| `cover_dir` | 空 | h3/回退共享的静态 cover site 目录（为空用内置页） |
+| `device_cert_ttl` | `720h` | 新设备证书有效期（1h..8760h） |
+| `device_renew_window` | `168h` | 到期前可续期窗口（1m..device_cert_ttl） |
+| `initial_stream_window` | `524288` | QUIC 流初始接收窗口 |
+| `max_stream_window` | `8388608` | QUIC 流最大接收窗口 |
+| `initial_connection_window` | `2097152` | QUIC 连接初始接收窗口 |
+| `max_connection_window` | `33554432` | QUIC 连接最大接收窗口 |
+| `relay_buffer` | `32768` | 每流转发缓冲（16KiB..1MiB） |
 | `metrics_listen` | 空 | Prometheus 文本指标监听（`/metrics`，`stellavc_*` 计数器）；仅环回 |
 | `log_level` | `info` | `debug`/`info`/`warn`/`error` |
 | `trojan_enable` | `false` | 可选 Trojan 兼容平面（默认关闭） |
 | `trojan_listen` | `0.0.0.0:443` | 兼容平面 TCP 监听 |
 | `trojan_password` | 空 | 兼容平面口令（≥16 字符） |
 
-**启动即失败（fail-closed）** 的条件（`Config.Validate`）：策略非法、监听地址非法、`state_dir` 为空、填充模式/桶值非法、MTU 越界、`rekey_after` 在 (0,1m)、`trojan_enable` 但无机监听/口令过短、`admin_listen` 非环回且未设 `admin_origin`。
+**启动即失败（fail-closed）** 的条件（`Config.Validate`）：策略非法、监听地址非法、`state_dir` 为空、填充模式/桶值非法、MTU 越界、`rekey_after` 在 (0,1m)、`trojan_enable` 但无机监听/口令过短、`admin_listen` 非环回且未设 `admin_origin`、`transport` 非 quic/h3、`h3_listen`/`fallback_listen` 地址非法、`device_cert_ttl`/`device_renew_window` 越界或窗口大于 TTL、流控窗口/`relay_buffer` 越界。
 
 ## 4. systemd 单元（服务端）
 
@@ -278,8 +302,10 @@ curl -s http://127.0.0.1:9090/metrics | grep stellavc_
 | --- | --- | --- | --- |
 | 部署 CA（Ed25519） | `pki/ca.{crt,key}` | 10 年 | 换 CA 需重签服务端证书 + **所有客户端证书** + 更新客户端 `ca_pem` |
 | 服务端证书 | `pki/server.{crt,key}` | 1 年 | 换证书会改变 SPKI → **必须同步更新所有客户端的 pin**（或经订阅自动下发） |
-| 设备证书（客户端） | 服务端库 + 客户端 profile | 可配（建议 90–365 天） | 吊销/到期由服务端校验；换证书需重新签发 |
-| 订阅令牌 | 服务端库（仅哈希） | 可配（建议 90 天） | 可独立轮换，不影响证书 |
+| 设备证书（客户端） | 服务端库 + 客户端 profile | 默认 30 天（`device_cert_ttl`，1h..365d） | 到期前可经 `POST /api/v1/renew/<deviceID>` 续期（能力句柄，旧序列号立即失效）；吊销/到期对在线会话与 h3/回退隧道强制生效 |
+| 订阅令牌 | 服务端库（仅哈希） | 可配（建议与设备 TTL 对齐，例如 30 天） | 可独立轮换；吊销订阅只停止下发 profile，不影响设备证书有效性 |
+
+> 设备证书续期：profile 携带 `renew_url` + `renew_handle`；客户端启动时若剩余寿命 ≤ 一半会自动续期并原子写回 profile（`--no-renew` 关闭）。服务端亦可手工触发：`curl -X POST -H "X-Renew-Handle: <handle>" <renew_url>`。详见 [14-certificate-lifecycle.md](./14-certificate-lifecycle.md)。
 
 ### 5.2 服务端证书续期（推荐流程，不断服）
 
@@ -297,21 +323,25 @@ curl -s http://127.0.0.1:9090/metrics | grep stellavc_
 ```bash
 # 签发设备：本机/SSH 特权通道（输出含一次性私钥/证书/订阅令牌，只显示一次）
 sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc \
-  device create --user alice --name laptop --ttl-hours 2160
+  device create --user alice --name laptop
+#   不写 --ttl-hours 时使用 device_cert_ttl（默认 720h/30 天）
 
 # 之后用户通过输出的 subscription_url 拉取 profile：
 #   stellavc-client fetch --url 'https://vpn.example.com/api/v1/sub/nvpsub_...' --out profile.yaml
 # 服务端生成设备密钥对、证书（CN=device:<id>），私钥加密存库（AES-256-GCM），
-# 通过订阅 profile 一次性下发（profile 含 ca_pem/cert_pem/key_pem/pin）。
+# 通过订阅 profile 一次性下发（profile 含 ca_pem/cert_pem/key_pem/pin，
+# 以及 renew_url/renew_handle；客户端启动时可自动续期）。
+# 手动续期（profile 里的 renew_handle 可在运维侧代用，注意仍是敏感能力）：
+#   curl -X POST -H "X-Renew-Handle: <renew_handle>" https://vpn.example.com/api/v1/renew/<device-id>
 # 吊销：
 sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc device revoke <device-id>
-#   → devices.revoked_at 置位；TLS 握手拒绝；已建立会话被 AppErrSessionRevoked 关闭；
-#     该设备订阅令牌一并吊销
+#   → devices.revoked_at 置位；QUIC 新握手拒绝，已建立会话关闭；
+#     h3/HTTPS CONNECT 新连接 401，已建立隧道关闭；该设备订阅令牌一并吊销
 ```
 
 > 安全提示：`device create` 的输出包含设备私钥与订阅令牌，等同凭据。不要粘贴进聊天/工单/日志；通过安全渠道交付并让用户立即保存（0600）。
 
-吊销即时性：服务端在 TLS `VerifyConnection` 中查库校验吊销/过期，因此**新连接立即拒绝**；已建立会话由 `RevokeSessionsForDevice` 主动关闭。客户端侧无 CRL 分发，也不会主动校验服务端吊销（服务端为主）。
+吊销/到期即时性（v1.1.1+）：服务端在认证时查库校验吊销与过期（QUIC 的 `VerifyConnection`、h3/回退的每次 CONNECT），因此**新连接立即拒绝**；已建立会话/隧道由吊销流程关闭，证书到期则由定时器关闭。客户端侧无 CRL 分发，也不会主动校验服务端吊销（服务端为主）。详见 [14-certificate-lifecycle.md](./14-certificate-lifecycle.md) §10。
 
 ### 5.4 CA 私钥保护
 
@@ -343,6 +373,26 @@ clash_bridge: "192.168.1.10:1080"  # 若另用 stellavc-bridge，可在 Clash �
 | 风险 | 口令可被在线猜测（有 IP 限速）；口令泄漏即全体可用；**不可替代 StellaVC**（见 08-limitations.md） |
 
 运维建议：兼容平面与 StellaVC 主平面**分端口**部署；若仅为 Apple TV 等设备做桥接，优先 `stellavc-bridge + socks5` 节点（保留 StellaVC 的 mTLS）。
+
+> ⚠️ 安全边界：兼容平面是**全局共享口令**，与设备证书/订阅完全无关——**吊销设备不会使它失效**。不需要时保持 `trojan_enable: false`；启用时请限制源 IP、定期轮换口令，并接受"口令泄漏 = 全体可绕过设备级管控"的风险。
+
+### 5.6 可选：h3/MASQUE 传输（`transport: h3`）
+
+仅在需要对抗 DPI/封锁时启用；默认 `transport: quic` 不变。设计、实测与威胁模型见 [15-h3-masque-design.md](./15-h3-masque-design.md)。
+
+```yaml
+transport: h3
+h3_listen: 0.0.0.0:443           # UDP
+cover_dir: /var/lib/stellavc/cover   # 可选：真实静态站点；为空用内置页
+fallback_listen: 0.0.0.0:8445        # 可选：UDP 被封时的 HTTPS CONNECT 回退
+fallback_public_addr: https://vpn.example.com:8445
+```
+
+- 防火墙/安全组：放行 **UDP 443**（h3）；若启用回退，再放行 **TCP 8445**（或你配置的端口）。
+- 客户端无需改命令行：订阅 profile 自带 `transport`/`transport_token`/`fallback_url`，`stellavc-client run` 自动选择；日志会打印 `transport=h3` 或 `transport=h3-fallback`。
+- 快速验证：`curl -k --http3-only https://vpn.example.com:443/`（需支持 h3 的 curl）应返回 cover page；未带令牌的 CONNECT 应 401。
+- 认证：TLS 内能力令牌（`X-Device-Id` + `Authorization: Bearer`），**强度低于 mTLS**；设备吊销/到期同样强制生效（见 14 §10）。
+- 限制：回退仅 TCP、切换约 3 秒；CONNECT-UDP 未实现 RFC 9298 capsule context；不支持半关闭；未做 uTLS/QUIC transport parameters 逐项对齐；不承诺不可识别。
 
 ## 6. 备份与恢复
 
@@ -427,11 +477,13 @@ curl -sk https://admin.example.com/ -o /dev/null -w '%{http_code}\n'  # 期望 2
 2. 在预发环境跑 go test ./... + 客户端连通性 + 管理后台登录
 3. 构建新二进制，校验哈希/签名
 4. 维护窗口：systemctl stop stellavc-server → 替换二进制 → start
-5. 验证：journalctl 无 error；ss -lnup；stellavcctl status；测试客户端握手（混合组）
+5. 验证：`stellavc-server version`（应与发布 tag 一致）；journalctl 无 error；ss -lnup；stellavcctl status；测试客户端握手（混合组）
 6. 观察 24h：握手失败率、AuthFailures、Downgrades、会话数
 7. 分发新客户端/订阅 profile（客户端自动更新或用户重新导入订阅）
 8. 旧版本客户端在窗口内继续可用；窗口结束后可移除旧兼容逻辑
 ```
+
+> v1.1.0+ 行为变更：设备证书默认有效期由 90 天改为 **30 天**（`device_cert_ttl` 可调），profile 新增 `transport`/`transport_token`/`fallback_url`/`renew_url`/`renew_handle`；旧客户端忽略未知字段，新客户端兼容旧 profile。已过期设备在 v1.1.1+ 升级后会立即失去访问（包括在线会话/隧道），需要续期或重新签发。
 
 回滚：保留旧二进制（`stellavc-server.prev`）与配置/数据库备份；回滚数据库需评估审计链断点。
 
@@ -451,7 +503,7 @@ curl -sk https://admin.example.com/ -o /dev/null -w '%{http_code}\n'  # 期望 2
 | 创建 | 为设备生成令牌（`nvpsub_` + 43 字符 base64url，256-bit 熵），**只返回一次**；库中只存 SHA-256 + 前缀 |
 | 分发 | 订阅 URL `https://vpn.example.com/api/v1/sub/{token}`（默认 YAML profile；`/json`、`/clash`）；`Cache-Control: no-store` |
 | 轮换 | `stellavcctl sub rotate <device-id>`：**立即**吊销该设备全部旧令牌并生成新令牌（当前无宽限期，旧令牌立即失效）；新令牌只返回一次 | 
-| 吊销 | `stellavcctl sub revoke --device <id>` 或 `--subscription <id>`：立即失效（接口 404/410）；不影响已建立的 VPN 会话（设备证书才是数据面身份） |
+| 吊销 | `stellavcctl sub revoke --device <id>` 或 `--subscription <id>`：立即失效（接口 404/410）；**只影响订阅下发，不吊销设备证书**；若要让设备失去 VPN 访问，用 `device revoke` |
 | 到期 | `expires_at` 到点后拒绝 |
 
 ### 8.2 防泄漏

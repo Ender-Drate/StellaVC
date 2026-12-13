@@ -412,7 +412,7 @@ sudo -u stellavc stellavcctl admin init alice
 stellavcctl status                 # 只读状态
 stellavcctl audit verify           # 哈希链校验（失败即退出非 0）
 stellavcctl audit tail --limit 50  # 最近审计
-stellavcctl device create --username alice --name laptop --ttl-hours 2160
+stellavcctl device create --user alice --name laptop            # 默认 device_cert_ttl（30 天）
 stellavcctl device revoke --device <id>
 stellavcctl sub rotate --device <id>
 ```
