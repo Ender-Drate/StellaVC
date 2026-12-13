@@ -77,7 +77,7 @@
 | **服务端 CONNECT / CONNECT-UDP 请求处理** | **未内置**，需基于 `http3.RawServerConn` / `RequestStream` 实现，或引入 WebTransport 库 |
 | HTTP/2 CONNECT（回退） | Go `net/http` 标准库支持（服务端 + 客户端） |
 
-结论：**P0 spike 必须先验证**"在 quic-go 上实现 CONNECT-UDP 请求/响应 + capsule 转发"的可行性与工作量，再决定是否依赖第三方 WebTransport 实现。
+结论（P0 已实测）：**可行**。`http3.HTTPStreamer` 让 handler 接管流（读写 DATA 帧、收发 H3 datagram），`RequestStream` 让客户端发送 CONNECT / Extended CONNECT 并读取响应；P0 spike 已在 quic-go v0.66 上跑通 TCP CONNECT 与 CONNECT-UDP，**无需**第三方 WebTransport 库。详见 6.1。
 
 ## 7. 指纹对齐清单
 
@@ -130,3 +130,30 @@
 3. CONNECT-UDP 与 H3 DATAGRAM 的关联（quarter stream ID）在 quic-go 中的 API 形态？
 4. 客户端 `http3.Transport` 是否支持发送 CONNECT 与读取响应体作为隧道？不支持时的替代路径？
 5. cover site 与代理端点同源时，探测者能否通过 SNI/证书/响应头区分？需要什么最小响应策略？
+
+## 6.1 P0 spike 实测（2026-12-13，已通过）
+
+代码：`test/h3spike/spike_test.go`（opt-in，默认 skip）
+
+```
+NVP_H3SPIKE=1 go test ./test/h3spike -run Spike -v -count=3
+```
+
+结果（Windows 11 / Go 1.27.5 / quic-go v0.66.0 / 本机 loopback）：
+
+| 指标 | 值 |
+| --- | --- |
+| ALPN | `h3` ✅ |
+| 客户端证书 | 0（服务端观测到 0，无 `CertificateRequest` 需求）✅ |
+| QUIC + HTTP/3 握手 | 0.52–12.6 ms（首次冷启动 12.6 ms，热态约 1 ms） |
+| 握手字节 | 4 608–4 640 B（客户端 UDP 收发合计） |
+| TCP CONNECT 隧道 | 8 MiB echo 209–228 MB/s（loopback） |
+| CONNECT-UDP（`:protocol=connect-udp` + H3 datagram） | 50/50 回显成功，平均 RTT 50 µs–1.07 ms |
+
+实现要点（已验证可用）：
+
+- 服务端：`http3.Server{EnableDatagrams: true}`；handler 收到 `CONNECT` 后 `WriteHeader(200)` + `Flush`，再用 `w.(http3.HTTPStreamer).HTTPStream()` 接管流做双工转发；Extended CONNECT 通过 `r.Proto == "connect-udp"` 区分。
+- 客户端：`quic.DialAddr` + `http3.Transport.NewClientConn(conn)` → `ClientConn.OpenRequestStream` → `SendRequestHeader`（CONNECT；Extended CONNECT 设 `req.Proto="connect-udp"`）→ `ReadResponse` → 之后用 `Read/Write` 传字节、`SendDatagram/ReceiveDatagram` 传数据报。
+- 未知风险已消除：不需要 `RawServerConn` 手写 framing，也不需要 WebTransport 库。
+
+剩余待验证（P1 实现时处理）：认证令牌与 `CONNECT` 的绑定、cover site 与代理端点同源时的探测行为、h2 CONNECT 回退、QUIC transport parameters 指纹对齐。
