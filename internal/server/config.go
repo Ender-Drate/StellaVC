@@ -109,6 +109,12 @@ type Config struct {
 	// CoverDir optionally serves a static cover site from this directory for
 	// GET requests on the h3 and fallback listeners.
 	CoverDir string `yaml:"cover_dir"`
+	// CoverOnQuic serves the h3 cover site on the default QUIC port to h3
+	// ALPN probes (default true). The VPN ALPN keeps using mTLS.
+	CoverOnQuic bool `yaml:"cover_on_quic"`
+	// H3OnQuic additionally allows h3 CONNECT tunnels on the default QUIC
+	// port (default false; the dedicated h3 transport is unaffected).
+	H3OnQuic bool `yaml:"h3_on_quic"`
 	// DeviceCertTTL is the lifetime of a newly issued device certificate
 	// (default 30 days). Renewal replaces the certificate in place.
 	DeviceCertTTL Duration `yaml:"device_cert_ttl"`
@@ -146,7 +152,7 @@ const (
 func DefaultConfig() *Config {
 	return &Config{
 		Listen:              "0.0.0.0:8443",
-		Policy:              "hybrid-preferred",
+		Policy:              "hybrid-required",
 		StateDir:            "state",
 		AdminListen:         "127.0.0.1:8081",
 		AdminRPID:           "localhost",
@@ -171,6 +177,7 @@ func DefaultConfig() *Config {
 		DeviceCertTTL:       Duration(30 * 24 * time.Hour),
 		DeviceRenewWindow:   Duration(7 * 24 * time.Hour),
 		Transport:           "quic",
+		CoverOnQuic:         true,
 	}
 }
 

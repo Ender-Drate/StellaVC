@@ -68,7 +68,7 @@ Usage:
   stellavc-server pin   [--state-dir DIR]
   stellavc-server version
 
-Policy modes: hybrid-required | hybrid-preferred (default) | classical-only
+Policy modes: hybrid-required (default) | hybrid-preferred | classical-only
 `)
 }
 
@@ -77,7 +77,7 @@ func cmdInit(args []string) error {
 	stateDir := fs.String("state-dir", "state", "state directory")
 	listen := fs.String("listen", "0.0.0.0:8443", "QUIC listen address")
 	serverName := fs.String("server-name", "localhost", "public server name (TLS SAN)")
-	policy := fs.String("policy", "hybrid-preferred", "key exchange policy")
+	policy := fs.String("policy", "hybrid-required", "key exchange policy")
 	subBase := fs.String("subscription-base-url", "", "public base URL for subscription links")
 	publicAddr := fs.String("public-addr", "", "host:port advertised to clients")
 	adminOrigin := fs.String("admin-origin", "http://localhost:8081", "admin WebAuthn origin")

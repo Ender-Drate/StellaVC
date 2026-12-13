@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -339,5 +340,68 @@ func (s *Server) closeAllH3Tunnels() {
 		for t := range tunnels {
 			t.Close()
 		}
+	}
+}
+// quicMuxTLSConfig dispatches the default QUIC listener by ALPN: clients that
+// offer h3 get the cover-site TLS config (no client certificate), everything
+// else uses the StellaVC/1 mTLS configuration.
+func (s *Server) quicMuxTLSConfig() *tls.Config {
+	h3cfg := s.h3TLSConfig()
+	mux := s.tlsConf.Clone()
+	mux.NextProtos = []string{"stellavc/1"}
+	mux.GetConfigForClient = func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
+		for _, p := range chi.SupportedProtos {
+			if p == http3.NextProtoH3 {
+				return h3cfg, nil
+			}
+		}
+		return nil, nil
+	}
+	return mux
+}
+
+// quicCoverHandler serves the cover site to h3 probes on the QUIC port.
+// CONNECT is refused unless h3_on_quic is explicitly enabled.
+func (s *Server) quicCoverHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.h3limiter.allow(clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		switch r.Method {
+		case http.MethodConnect:
+			if !s.cfg.H3OnQuic {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="proxy"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			s.h3Proxy(w, r)
+		case http.MethodGet, http.MethodHead:
+			s.serveCover(w, r)
+		default:
+			w.Header().Set("Allow", "GET, HEAD, CONNECT")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+}
+
+// serveH3OnQuic runs the HTTP/3 handler on one QUIC connection accepted by the
+// main (mTLS) listener whose negotiated ALPN is h3.
+func (s *Server) serveH3OnQuic(conn *quic.Conn) {
+	s.h3QuicMu.Lock()
+	if s.h3QuicConns == nil {
+		s.h3QuicConns = make(map[*quic.Conn]struct{})
+	}
+	s.h3QuicConns[conn] = struct{}{}
+	s.h3QuicMu.Unlock()
+	defer func() {
+		s.h3QuicMu.Lock()
+		delete(s.h3QuicConns, conn)
+		s.h3QuicMu.Unlock()
+		_ = conn.CloseWithError(0, "")
+	}()
+	if err := s.coverH3.ServeQUICConn(conn); err != nil && !isClosedErr(err) && !errors.Is(err, http.ErrServerClosed) {
+		s.log.Debug("h3 cover connection ended", "err", err)
 	}
 }

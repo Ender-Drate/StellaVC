@@ -13,7 +13,7 @@ StellaVC/1 是一套自定义的 VPN 协议与完整实现：QUIC 传输 + TLS 1
 | 密钥交换 | TLS 1.3，默认组 `X25519MLKEM768`（经典 + ML-KEM-768，FIPS 203） |
 | 数据加密 | TLS 1.3 AEAD：AES-128/256-GCM、ChaCha20-Poly1305（AES-NI 加速） |
 | 身份认证 | 服务端 Ed25519 证书 + SPKI 固定；客户端 Ed25519 证书（部署 CA 签发，mTLS） |
-| 三种策略 | `hybrid-required` / `hybrid-preferred`（默认）/ `classical-only`（显式兼容，显著告警） |
+| 三种策略 | `hybrid-required`（默认）/ `hybrid-preferred` / `classical-only`（显式兼容，显著告警） |
 | 防降级 | 协商组纳入 TLS transcript；曾用混合组的设备回退经典必须管理员授权，否则拒绝 |
 | 会话管理 | 撤销（立即断链）、定期重新握手（默认 1h，空闲时执行） |
 | 传输复用 | 每 TCP 连接一条 QUIC 流；UDP 走 QUIC DATAGRAM（RFC 9221），可回退流式封装 |

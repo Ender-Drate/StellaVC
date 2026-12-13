@@ -57,7 +57,7 @@ sudo install -d -m 0750 -o root -g stellavc /etc/stellavc
 
 ```yaml
 listen: 0.0.0.0:8443          # QUIC UDP 监听
-policy: hybrid-required       # 生产建议；hybrid-preferred 是代码默认值
+policy: hybrid-required       # 代码默认值（v1.1.x 起）；preferred/classical-only 需显式配置并承担风险
 state_dir: /var/lib/stellavc       # master.key / db / pki 都在这里
 server_name: vpn.example.com  # 客户端 TLS ServerName 与证书 SAN
 public_addr: vpn.example.com:8443
@@ -85,6 +85,8 @@ clash_bridge: ""              # 可选：LAN 上 stellavc-bridge 的 host:port�
 transport: quic              # quic（默认）| h3（可选 HTTP/3 profile，见 docs/15）
 h3_listen: 0.0.0.0:443       # transport=h3 时的 UDP 监听（默认 0.0.0.0:443）
 cover_dir: ""                # 可选：h3/回退共用的静态站点目录（内置页为空时使用）
+cover_on_quic: true          # 默认 QUIC 端口对 h3 ALPN 探测返回 cover site
+h3_on_quic: false            # 是否允许在 QUIC 端口上使用 h3 CONNECT 隧道
 fallback_listen: ""          # 可选：HTTPS CONNECT 回退（TCP TLS），如 0.0.0.0:8445
 fallback_public_addr: ""     # 回退对外 URL，如 https://vpn.example.com:8445
 device_cert_ttl: 720h        # 设备证书有效期（默认 30 天，1h..8760h）
@@ -155,7 +157,7 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `listen` | `0.0.0.0:8443` | QUIC UDP 监听地址 |
-| `policy` | `hybrid-preferred` | `hybrid-required` / `hybrid-preferred` / `classical-only` |
+| `policy` | `hybrid-required` | `hybrid-required` / `hybrid-preferred` / `classical-only`（后两者需显式配置） |
 | `state_dir` | `state` | 状态目录（master.key/db/pki） |
 | `admin_listen` | `127.0.0.1:8081` | 管理 HTTP 监听；非环回时必须配置 `admin_origin` |
 | `admin_rpid` | `localhost` | WebAuthn RP ID（域名；生产必须改） |
@@ -180,6 +182,8 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `fallback_listen` | 空 | HTTPS CONNECT over TLS 回退监听（TCP），仅 h3 模式可选 |
 | `fallback_public_addr` | 空 | 回退对外 URL（profile 的 `fallback_url`） |
 | `cover_dir` | 空 | h3/回退共享的静态 cover site 目录（为空用内置页） |
+| `cover_on_quic` | `true` | 在默认 QUIC 端口上对 h3 ALPN 探测返回 cover site（VPN 仍走 mTLS） |
+| `h3_on_quic` | `false` | 允许在默认 QUIC 端口上使用 h3 CONNECT 隧道（默认关闭） |
 | `device_cert_ttl` | `720h` | 新设备证书有效期（1h..8760h） |
 | `device_renew_window` | `168h` | 到期前可续期窗口（1m..device_cert_ttl） |
 | `initial_stream_window` | `524288` | QUIC 流初始接收窗口 |
@@ -391,6 +395,7 @@ fallback_public_addr: https://vpn.example.com:8445
 - 防火墙/安全组：放行 **UDP 443**（h3）；若启用回退，再放行 **TCP 8445**（或你配置的端口）。
 - 客户端无需改命令行：订阅 profile 自带 `transport`/`transport_token`/`fallback_url`，`stellavc-client run` 自动选择；日志会打印 `transport=h3` 或 `transport=h3-fallback`。
 - 快速验证：`curl -k --http3-only https://vpn.example.com:443/`（需支持 h3 的 curl）应返回 cover page；未带令牌的 CONNECT 应 401。
+- **同端口 cover（默认开）**：即使 `transport: quic`，默认 QUIC 端口也会按 ALPN 分发——h3 探测得到 cover site，`stellavc/1` 客户端仍走 mTLS；`h3_on_quic: true` 时才允许在该端口直接用 h3 隧道。
 - 认证：TLS 内能力令牌（`X-Device-Id` + `Authorization: Bearer`），**强度低于 mTLS**；设备吊销/到期同样强制生效（见 14 §10）。
 - 限制：回退仅 TCP、切换约 3 秒；CONNECT-UDP 未实现 RFC 9298 capsule context；不支持半关闭；未做 uTLS/QUIC transport parameters 逐项对齐；不承诺不可识别。
 

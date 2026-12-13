@@ -36,7 +36,7 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | D2 | HELLO 约 51B，含 minor/version/padding/mtu_hint | HELLO 定长 **45B**：magic(4)+version(1)+policy(1)+caps(2)+nonce(32)+padmode(1)+padbucket(2)+padlen(2)；无 minor/mtu_hint | 版本协商仅 major；MTU 无协议协商 |
 | D3 | HELLO_ACK 含 max_streams/max_udp_payload/版本范围 | HELLO_ACK 定长 **63B**：status+policy_result+session_id(16)+nonce(32)+caps(2)+rekey_after(4)+idle_timeout(2)+padmode(1)+padbucket(2)+padlen(2) | 流上限走 QUIC 参数；UDP 上限常量 1200 |
 | D4 | rekey 优雅：REKEY + 30s grace | 服务端到点直接 `CloseWithError(0x03 rekey)`；无 REKEY 帧/grace；在途流中断，客户端下一次请求才重连 | 见 §3.2 |
-| D5 | 默认 hybrid-required | `server.DefaultConfig` 为 `hybrid-preferred`；客户端空策略映射 required | 生产必须显式 required |
+| D5 | 默认 hybrid-required | ✅ 已对齐：`server.DefaultConfig` 与 `init --policy` 默认均为 `hybrid-required`（v1.1.x）；客户端空策略映射 required；`hybrid-preferred`/`classical-only` 需显式配置 | — |
 | D6 | 握手填充随机字节 | 填充为 0x00 且解码强校验非 0 即拒 | 无安全影响；削弱“随机化”表述 |
 | D7 | UDP 无 DATAGRAM 时流式回退 | ✅ 已实现（服务端 `proxyUDPStream`、客户端 `openUDPStream`、`TestUDPStreamFallback`） | 回退走可靠流，语义与纯 UDP 不同 |
 | D8 | buckets 档 128/256/512/1024/1280 | 服务端校验 `256..1200`；客户端 profile 校验 `256..1400` | 上下限不一致，128 档不可用于会话 |

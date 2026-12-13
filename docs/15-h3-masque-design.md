@@ -218,3 +218,24 @@ e2e（`go test ./test/e2e -run TestH3ClientTunnel -v`）：h3 建连 1.6–2.1 m
 - h3 隧道**不支持半关闭**（`CloseWrite` 为 no-op），对要求半关闭的协议可能延长连接；
 - CONNECT-UDP 目前按请求目标 1:1 关联，未实现 RFC 9298 capsule context；
 - 尚未实现 h2 CONNECT 回退（UDP 被封时）；cover site 为内置页；TP/端口/错误页指纹对齐与主动探测评估在 P2。
+## 6.5 同端口 ALPN cover 分发（默认 QUIC 端口，v1.1.x）
+
+在不切换 `transport: h3` 的情况下，默认 QUIC 端口也会按 ALPN 分发：
+
+- 客户端 ALPN 含 `h3` → 使用 **无客户端证书**的 TLS 配置，进入 cover-site handler（GET 200 / 未知 404 / 未授权 CONNECT 401）；
+- 其它 ALPN（`stellavc/1`）→ 沿用 mTLS + StellaVC 控制帧，VPN 行为不变；
+- 默认开启（`cover_on_quic: true`），可用 `cover_on_quic: false` 关闭；`h3_on_quic: true` 额外允许在该端口直接使用 h3 CONNECT/CONNECT-UDP 隧道（默认关闭，避免默认部署意外暴露弱认证通道）。
+
+实测（`internal/server/tm_batch1_test.go`，Windows / loopback）：
+
+| 项 | 值 |
+| --- | --- |
+| h3 探测握手（同端口） | 4.6 KB；冷启动 13.6 ms、热态 ~1 ms |
+| h3 探测 GET / | 200 + cover page ✅ |
+| h3 探测未知路径 | 404 ✅ |
+| h3 探测 CONNECT（未授权 / 未开 h3_on_quic） | 401 ✅ |
+| 同端口 `stellavc/1` VPN 客户端 | 连接 + TCP 转发正常 ✅ |
+| `cover_on_quic: false` | h3 握手被拒（ALPN 不匹配）✅ |
+| `h3_on_quic: true` | h3 CONNECT 隧道可用 ✅ |
+
+此改动提升的是**主动探测/常规 h3 探测**的伪装面；对显式使用 `stellavc/1` 的定向探测仍会暴露客户端证书要求，被动 DPI 对 VPN 流量的 ALPN 识别也仍然存在。
