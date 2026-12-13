@@ -44,6 +44,7 @@ type Client struct {
 	mu   sync.Mutex
 	sess *Session
 	h3   *h3Client
+	fb   *fallbackClient
 
 	hybridOnce atomic.Bool
 	bytesIn    atomic.Uint64
@@ -139,8 +140,12 @@ func New(prof *Profile, logger *slog.Logger) (*Client, error) {
 	return c, nil
 }
 
-// Transport reports the negotiated data-plane transport ("quic" or "h3").
+// Transport reports the negotiated data-plane transport ("quic", "h3" or
+// "h3-fallback").
 func (c *Client) Transport() string {
+	if c.fb != nil {
+		return "h3-fallback"
+	}
 	if c.h3 != nil {
 		return "h3"
 	}
@@ -148,11 +153,32 @@ func (c *Client) Transport() string {
 }
 
 // Connect establishes the data-plane connection (QUIC session or h3 dial).
+// When the h3 transport is unreachable and the profile carries a fallback_url,
+// it falls back to HTTP/1.1 CONNECT over TLS (TCP).
 func (c *Client) Connect(ctx context.Context) error {
+	if c.fb != nil {
+		return nil
+	}
 	if c.h3 != nil {
-		if err := c.h3.dial(ctx); err != nil {
-			return err
+		h3Ctx := ctx
+		if c.prof.FallbackURL != "" {
+			var cancel context.CancelFunc
+			h3Ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
 		}
+		if err := c.h3.dial(h3Ctx); err == nil {
+			c.handshakes.Add(1)
+			return nil
+		} else if c.prof.FallbackURL == "" {
+			return err
+		} else {
+			c.log.Warn("h3 transport unreachable; using HTTPS CONNECT fallback", "err", err)
+		}
+		fb, ferr := newFallbackClient(ctx, c.prof, c.tlsConf, c.log)
+		if ferr != nil {
+			return fmt.Errorf("client: h3 unreachable and fallback failed: %w", ferr)
+		}
+		c.fb = fb
 		c.handshakes.Add(1)
 		return nil
 	}
@@ -299,6 +325,7 @@ func (c *Client) Close() error {
 	if c.h3 != nil {
 		err = c.h3.Close()
 	}
+	c.fb = nil
 	c.mu.Lock()
 	sess := c.sess
 	c.sess = nil
@@ -333,6 +360,9 @@ func (c *Client) SessionID() string {
 
 // Hybrid returns whether the current session uses a hybrid key exchange.
 func (c *Client) Hybrid() bool {
+	if c.fb != nil {
+		return svccrypto.IsHybrid(c.fb.curve)
+	}
 	if c.h3 != nil {
 		c.h3.mu.Lock()
 		defer c.h3.mu.Unlock()
@@ -470,6 +500,9 @@ func (sc *StreamConn) SetWriteDeadline(t time.Time) error {
 
 // DialTCP opens a proxied TCP stream to target.
 func (c *Client) DialTCP(ctx context.Context, target wire.Addr) (*StreamConn, error) {
+	if c.fb != nil {
+		return c.fb.dialTCP(ctx, target)
+	}
 	if c.h3 != nil {
 		return c.h3.dialTCP(ctx, target)
 	}
@@ -568,6 +601,9 @@ type UDPConn struct {
 // DialUDP opens a UDP association to target, preferring QUIC DATAGRAM and
 // falling back to length-framed streams when the peer lacks datagram support.
 func (c *Client) DialUDP(ctx context.Context, target wire.Addr) (*UDPConn, error) {
+	if c.fb != nil {
+		return nil, errors.New("client: h3 fallback (HTTPS CONNECT) does not support UDP")
+	}
 	if c.h3 != nil {
 		return c.h3.dialUDP(ctx, target)
 	}

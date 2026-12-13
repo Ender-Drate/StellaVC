@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,6 +74,11 @@ type Server struct {
 	h3addr    string
 	h3limiter *subLimiter
 
+	fallback  *http.Server
+	fbLn      net.Listener
+	fbAddr    string
+	fbLimiter *subLimiter
+
 	mu       sync.RWMutex
 	sessions map[[16]byte]*Session
 	byDevice map[string]map[[16]byte]struct{}
@@ -122,6 +128,7 @@ func New(cfg *Config, logger *slog.Logger) (*Server, error) {
 	}
 	h3lim := newSubLimiter(120, time.Minute)
 	s.h3limiter = h3lim
+	s.fbLimiter = newSubLimiter(120, time.Minute)
 	s.relayPool.New = func() any {
 		b := make([]byte, cfg.RelayBuffer)
 		return &b
@@ -172,7 +179,15 @@ func (s *Server) Start(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("server: listen h3: %w", err)
 		}
-		return s.StartH3On(ctx, conn)
+		if err := s.StartH3On(ctx, conn); err != nil {
+			return err
+		}
+		if s.cfg.FallbackListen != "" {
+			if err := s.startFallback(); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	ln, err := quic.ListenAddr(s.cfg.Listen, s.tlsConf, s.quicCfg)
 	if err != nil {
@@ -252,6 +267,12 @@ func (s *Server) Close() error {
 		}
 		if s.h3conn != nil {
 			err = errors.Join(err, s.h3conn.Close())
+		}
+		if s.fallback != nil {
+			err = errors.Join(err, s.fallback.Close())
+		}
+		if s.fbLn != nil {
+			err = errors.Join(err, s.fbLn.Close())
 		}
 		err = errors.Join(err, s.st.Close())
 	})

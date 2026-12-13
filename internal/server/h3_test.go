@@ -1,14 +1,18 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,12 +33,22 @@ func h3TestLogger() *slog.Logger {
 // client profile carrying the h3 capability token.
 func newH3TestServer(t *testing.T) (*Server, *client.Profile, string) {
 	t.Helper()
+	return newH3TestServerWith(t, nil)
+}
+
+// newH3TestServerWith starts the server with extra configuration (cover_dir,
+// fallback_listen, ...) before initialisation.
+func newH3TestServerWith(t *testing.T, mutate func(*Config)) (*Server, *client.Profile, string) {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.StateDir = t.TempDir()
 	cfg.ServerName = "localhost"
 	cfg.AdminListen = ""
 	cfg.Transport = "h3"
 	cfg.H3Listen = "127.0.0.1:0"
+	if mutate != nil {
+		mutate(cfg)
+	}
 	if err := Initialise(cfg, InitOptions{}); err != nil {
 		t.Fatalf("initialise: %v", err)
 	}
@@ -55,6 +69,9 @@ func newH3TestServer(t *testing.T) (*Server, *client.Profile, string) {
 		t.Fatal("h3 listener has no address")
 	}
 	cfg.PublicAddr = srv.Addr()
+	if srv.FallbackAddr() != "" {
+		cfg.FallbackPublicAddr = "https://" + srv.FallbackAddr()
+	}
 
 	user, err := srv.Store().CreateUser("h3-user")
 	if err != nil {
@@ -415,4 +432,176 @@ func TestH3UDPTunnel(t *testing.T) {
 	}
 	t.Logf("CONNECT-UDP: %d datagrams echoed, mean RTT %s", got, (sum / time.Duration(got)).Round(time.Microsecond))
 	_ = str.Close()
+}
+
+func TestH3CoverDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html><body>My Cover Site</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "a.txt"), []byte("asset-body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, prof, _ := newH3TestServerWith(t, func(c *Config) { c.CoverDir = dir })
+	c := newH3TestClient(t, prof)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	str, resp, err := c.request(ctx, http.MethodGet, "cover.invalid", "/", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(str)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "My Cover Site") {
+		t.Fatalf("cover dir index = %d %q", resp.StatusCode, string(body))
+	}
+	str, resp, err = c.request(ctx, http.MethodGet, "cover.invalid", "/assets/a.txt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(str)
+	if resp.StatusCode != http.StatusOK || string(body) != "asset-body" {
+		t.Fatalf("cover asset = %d %q", resp.StatusCode, string(body))
+	}
+	for _, p := range []string{"/nope", "/assets/", "/../etc/passwd"} {
+		_, resp, err = c.request(ctx, http.MethodGet, "cover.invalid", p, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s = %d, want 404", p, resp.StatusCode)
+		}
+	}
+}
+
+func TestH3ProbeHardening(t *testing.T) {
+	_, prof, _ := newH3TestServer(t)
+	c := newH3TestClient(t, prof)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	str, resp, err := c.request(ctx, http.MethodGet, "cover.invalid", "/", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(str)
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "stellavc") || strings.Contains(lower, "nvp") {
+		t.Fatalf("cover page leaks product identity: %q", string(body))
+	}
+	for name, vals := range resp.Header {
+		for _, v := range vals {
+			lv := strings.ToLower(v)
+			if strings.Contains(lv, "stellavc") || strings.Contains(lv, "nvp") {
+				t.Fatalf("response header %s leaks product identity: %q", name, v)
+			}
+		}
+	}
+
+	// Unknown path must look like a generic 404, not a product error page.
+	_, resp, err = c.request(ctx, http.MethodGet, "cover.invalid", "/probe", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("probe path = %d, want 404", resp.StatusCode)
+	}
+
+	// Unauthenticated CONNECT is a plain 401.
+	noAuth := *c
+	noAuth.token = ""
+	noAuth.deviceID = ""
+	_, resp, err = noAuth.request(ctx, http.MethodConnect, "example.com:80", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated CONNECT = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestFallbackListener(t *testing.T) {
+	srv, prof, _ := newH3TestServerWith(t, func(c *Config) {
+		c.FallbackListen = "127.0.0.1:0"
+	})
+	fbAddr := srv.FallbackAddr()
+	if fbAddr == "" {
+		t.Fatal("fallback listener not started")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(prof.CAPEM)) {
+		t.Fatal("no CA in profile")
+	}
+	tlsConf := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: prof.ServerName, NextProtos: []string{"http/1.1"}}
+	start := time.Now()
+	conn, err := tls.Dial("tcp", fbAddr, tlsConf)
+	if err != nil {
+		t.Fatalf("fallback TLS dial: %v", err)
+	}
+	t.Logf("fallback TLS handshake: %s", time.Since(start).Round(time.Microsecond))
+	defer conn.Close()
+
+	// Cover site over the fallback listener.
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: cover\r\nConnection: close\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(status, "200") {
+		t.Fatalf("fallback cover status = %q (%v)", status, err)
+	}
+	rest, _ := io.ReadAll(io.LimitReader(br, 4096))
+	if !strings.Contains(string(rest), "Welcome") {
+		t.Fatalf("fallback cover body = %q", string(rest))
+	}
+
+	// CONNECT with the capability token.
+	echo := newTCPEchoServer(t)
+	conn2, err := tls.Dial("tcp", fbAddr, tlsConf)
+	if err != nil {
+		t.Fatalf("fallback TLS dial 2: %v", err)
+	}
+	defer conn2.Close()
+	fmt.Fprintf(conn2, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nX-Device-Id: %s\r\nAuthorization: Bearer %s\r\n\r\n",
+		echo, echo, prof.DeviceID, prof.TransportToken)
+	br2 := bufio.NewReader(conn2)
+	status, err = br2.ReadString('\n')
+	if err != nil || !strings.Contains(status, "200") {
+		t.Fatalf("fallback CONNECT status = %q (%v)", status, err)
+	}
+	for {
+		line, err := br2.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	if _, err := conn2.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(br2, buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "ping" {
+		t.Fatalf("fallback echo = %q", buf)
+	}
+
+	// Missing token is 401.
+	conn3, err := tls.Dial("tcp", fbAddr, tlsConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn3.Close()
+	fmt.Fprintf(conn3, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", echo, echo)
+	br3 := bufio.NewReader(conn3)
+	status, err = br3.ReadString('\n')
+	if err != nil || !strings.Contains(status, "401") {
+		t.Fatalf("fallback unauthenticated CONNECT = %q (%v)", status, err)
+	}
 }
