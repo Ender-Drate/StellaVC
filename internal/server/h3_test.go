@@ -605,3 +605,189 @@ func TestFallbackListener(t *testing.T) {
 		t.Fatalf("fallback unauthenticated CONNECT = %q (%v)", status, err)
 	}
 }
+// expireDevice forces a device certificate into the past (tests only).
+func expireDevice(t *testing.T, srv *Server, deviceID string) {
+	t.Helper()
+	if _, err := srv.Store().DB().Exec("UPDATE devices SET expires_at=? WHERE id=?", time.Now().Add(-time.Minute).Unix(), deviceID); err != nil {
+		t.Fatalf("expire device: %v", err)
+	}
+}
+
+func TestH3ExpiredDeviceRejected(t *testing.T) {
+	srv, prof, deviceID := newH3TestServer(t)
+	c := newH3TestClient(t, prof)
+	echo := newTCPEchoServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// A valid certificate can connect.
+	if _, resp, err := c.request(ctx, http.MethodConnect, echo, "", ""); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid CONNECT = %v / %v", respStatus(resp), err)
+	}
+	// Once expired, the same token must be refused.
+	expireDevice(t, srv, deviceID)
+	_, resp, err := c.request(ctx, http.MethodConnect, echo, "", "")
+	if err != nil {
+		t.Fatalf("expired CONNECT: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired device CONNECT = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestH3TunnelClosedOnRevoke(t *testing.T) {
+	srv, prof, deviceID := newH3TestServer(t)
+	c := newH3TestClient(t, prof)
+	echo := newTCPEchoServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	str, resp, err := c.request(ctx, http.MethodConnect, echo, "", "")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT = %v / %v", respStatus(resp), err)
+	}
+	if _, err := str.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(str, buf); err != nil {
+		t.Fatalf("tunnel echo: %v", err)
+	}
+
+	if err := srv.Store().RevokeDevice(deviceID); err != nil {
+		t.Fatal(err)
+	}
+	srv.RevokeSessionsForDevice(deviceID)
+
+	_ = str.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := str.Read(buf); err == nil {
+		t.Fatal("existing h3 tunnel was not closed after revocation")
+	}
+	// New tunnels are refused.
+	_, resp, err = c.request(ctx, http.MethodConnect, echo, "", "")
+	if err != nil {
+		t.Fatalf("revoked CONNECT: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked device CONNECT = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestH3TunnelClosedOnExpiry(t *testing.T) {
+	srv, _, _ := newH3TestServer(t)
+	user, err := srv.Store().CreateUser("expiry-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := srv.IssueDevice(user.ID, "expiry-device", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srv.Store().CreateSubscription(issued.Device.ID, "stellavc", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	prof, err := srv.BuildProfile(issued.Device, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newH3TestClient(t, prof)
+	echo := newTCPEchoServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	str, resp, err := c.request(ctx, http.MethodConnect, echo, "", "")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT = %v / %v", respStatus(resp), err)
+	}
+	if _, err := str.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(str, buf); err != nil {
+		t.Fatalf("tunnel echo: %v", err)
+	}
+	// Wait for the certificate expiry; the server closes the tunnel.
+	time.Sleep(2500 * time.Millisecond)
+	_ = str.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := str.Read(buf); err == nil {
+		t.Fatal("existing h3 tunnel was not closed after certificate expiry")
+	}
+}
+
+func TestFallbackExpiredRejected(t *testing.T) {
+	srv, prof, deviceID := newH3TestServerWith(t, func(c *Config) {
+		c.FallbackListen = "127.0.0.1:0"
+	})
+	fbAddr := srv.FallbackAddr()
+	expireDevice(t, srv, deviceID)
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(prof.CAPEM)) {
+		t.Fatal("no CA in profile")
+	}
+	tlsConf := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: prof.ServerName, NextProtos: []string{"http/1.1"}}
+	conn, err := tls.Dial("tcp", fbAddr, tlsConf)
+	if err != nil {
+		t.Fatalf("fallback dial: %v", err)
+	}
+	defer conn.Close()
+	echo := newTCPEchoServer(t)
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nX-Device-Id: %s\r\nAuthorization: Bearer %s\r\n\r\n",
+		echo, echo, prof.DeviceID, prof.TransportToken)
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status, "401") {
+		t.Fatalf("expired fallback CONNECT = %q, want 401", status)
+	}
+}
+func TestFallbackTunnelClosedOnRevoke(t *testing.T) {
+	srv, prof, deviceID := newH3TestServerWith(t, func(c *Config) {
+		c.FallbackListen = "127.0.0.1:0"
+	})
+	fbAddr := srv.FallbackAddr()
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(prof.CAPEM)) {
+		t.Fatal("no CA in profile")
+	}
+	tlsConf := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: prof.ServerName, NextProtos: []string{"http/1.1"}}
+	conn, err := tls.Dial("tcp", fbAddr, tlsConf)
+	if err != nil {
+		t.Fatalf("fallback dial: %v", err)
+	}
+	defer conn.Close()
+	echo := newTCPEchoServer(t)
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nX-Device-Id: %s\r\nAuthorization: Bearer %s\r\n\r\n",
+		echo, echo, prof.DeviceID, prof.TransportToken)
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(status, "200") {
+		t.Fatalf("fallback CONNECT = %q (%v)", status, err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+	}
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(br, buf); err != nil {
+		t.Fatalf("fallback echo: %v", err)
+	}
+
+	if err := srv.Store().RevokeDevice(deviceID); err != nil {
+		t.Fatal(err)
+	}
+	srv.RevokeSessionsForDevice(deviceID)
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br.Read(buf); err == nil {
+		t.Fatal("existing fallback tunnel was not closed after revocation")
+	}
+}
