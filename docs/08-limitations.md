@@ -184,3 +184,12 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 - [03-protocol-spec.md](./03-protocol-spec.md) 协议规范
 - [06-security-audit.md](./06-security-audit.md) 自测与独立审计要求
 - [07-deployment-ops.md](./07-deployment-ops.md) 部署运维
+
+## h3 传输 profile（可选，默认关闭）
+
+- **认证强度低于默认传输**：h3 模式不使用客户端证书，改用 TLS 内的短周期能力令牌；设备私钥不参与认证，令牌泄露窗口受证书续期周期限制；
+- **不支持半关闭**：隧道 `CloseWrite` 为 no-op，依赖半关闭的协议可能延迟结束；
+- **CONNECT-UDP 未实现 RFC 9298 capsule context**：当前按请求目标 1:1 关联；
+- **无 h2 CONNECT 回退**：UDP 被封时 h3 不可用（回退在 P2）；
+- cover site 为内置静态页；QUIC transport parameters/端口/错误页的指纹对齐与主动探测评估尚未完成；
+- 不承诺不可识别：MASQUE 流量占比低、服务端 IP 与连接模式仍可被观测。

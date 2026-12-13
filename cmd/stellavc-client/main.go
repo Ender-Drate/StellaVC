@@ -118,13 +118,13 @@ func cmdRun(args []string) error {
 	// Establish the session eagerly so authentication/policy errors surface
 	// immediately instead of on the first proxied connection.
 	sessCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	_, err = c.Session(sessCtx)
+	err = c.Connect(sessCtx)
 	cancel()
 	if err != nil {
 		return err
 	}
 	logger.Info("session established",
-		"server", prof.Server, "policy", prof.Policy,
+		"server", prof.Server, "transport", c.Transport(), "policy", prof.Policy,
 		"hybrid", c.Hybrid(), "session", c.SessionID(),
 		"socks", prof.SocksListen, "http", prof.HTTPListen)
 	go func() {
