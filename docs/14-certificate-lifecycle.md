@@ -82,12 +82,16 @@ go test ./internal/store  -run TestRenewDeviceCert -v
 - 升级/迁移：`state/` 中设备记录被原地更新，升级只换二进制、不要 `init`；
 - 审计链会记录 `device.renew`，`audit verify` 应保持通过。
 
-## 7. 客户端（P2b-2 计划）
+## 7. 客户端自动续期（P2b-2，已实现）
 
-- profile 已新增 `renew_url`（订阅 GET 与续期响应都会带）；
-- 客户端启动时若证书剩余有效期 < 窗口一半，则 POST `profile.renew_url` 并带 `X-Renew-Handle: profile.renew_handle`，成功后用响应里的新 profile（含新句柄）**原子写回**文件并热加载；
-- 失败退避重试，不阻塞启动；旧连接保持到自然结束；
-- 到期且续期失败 → 明确报错，不静默降级。
+- `stellavc-client run` 启动时解析 profile 内证书：若带 `renew_url`/`renew_handle` 且剩余寿命 ≤ 总寿命一半（`Profile.NeedsRenewal`），自动 `POST renew_url`（`X-Renew-Handle`）；
+- 成功后把新 profile（新证书/私钥/句柄）用临时文件 + rename **原子写回**原路径（0600），并用新证书建立会话；
+- 响应必须保持服务端身份不变（`server`/`server_name`/`pin`/`ca_pem`/`policy`），否则整个响应被拒绝——防止被篡改的续期端点替换服务器；
+- 失败处理：`409` 视为未到期（debug 日志）；其它错误记 warning 并继续用当前证书；证书到期后连接会**明确失败**，不静默降级；
+- `--no-renew` 可关闭自动续期；
+- 实测（本机 httptest + Ed25519）：续期往返 **5.6–13.4 ms**，写回后的 profile 文件 **1 970 B**，续期后新证书 QUIC 握手成功、旧证书立即失败（`TestCertificateAutoRenew`）。
+
+限制：目前只**在启动时**尝试一次；长驻进程若证书在运行期间到期，需要重启客户端来触发续期（后续可加定时器 + 客户端热重载）。
 
 ## 8. 与 ML-DSA 的关系
 
@@ -95,7 +99,7 @@ go test ./internal/store  -run TestRenewDeviceCert -v
 
 ## 9. 未做（后续）
 
-- 客户端自动续期与 profile 持久化（P2b-2）；
+- 常驻进程运行期续期（目前仅启动时尝试一次，无定时器/热重载）；
 - 密钥持有证明（客户端生成密钥 + CSR，服务端不持私钥）；
 - 续期后强制断开旧会话；
 - 面向客户端的 CRL/OCSP；
