@@ -69,9 +69,9 @@
 
 | 性质 | 结论 | 说明 |
 | --- | --- | --- |
-| 看起来像普通 QUIC/HTTP3 流量 | △（默认）/ ✔（可选 h3 profile） | 默认传输 ALPN `stellavc/1` + 客户端证书，可被识别；v1.1+ 可选 `transport: h3`：ALPN `h3`、UDP/443、cover site，见 §10 与 15 |
-| 抗 DPI 协议指纹识别 | ✖（默认）/ △（h3 profile） | h3 profile 降低明显特征，但**未**做 uTLS/QUIC transport parameters 逐项对齐，不承诺不可识别 |
-| 抗主动探测（服务端对未知流量伪装） | △（h3 profile） | 未认证 GET 返回 cover site，未知路径 404、无令牌 CONNECT 401；默认传输仍直接暴露 TLS 客户端证书要求 |
+| 看起来像普通 QUIC/HTTP3 流量 | △（默认）/ ✔（可选 h3 profile） | VPN 流量仍是 ALPN `stellavc/1` + 客户端证书；但默认 QUIC 端口已对 **h3 ALPN 探测**返回 cover site（`cover_on_quic` 默认开，见 §10），VPN 客户端 ALPN 仍可被识别；完整 h3 传输见 15 |
+| 抗 DPI 协议指纹识别 | ✖（VPN ALPN）/ △（h3 profile） | h3 profile 降低明显特征，但**未**做 uTLS/QUIC transport parameters 逐项对齐，不承诺不可识别 |
+| 抗主动探测（服务端对未知流量伪装） | ✔（常规 h3 探测）/ △（定向 `stellavc/1` 探测） | 默认 QUIC 端口对 h3 探测返回 cover site（GET 200、未知 404、CONNECT 401），探测流量与普通站点一致；若探测者显式用 ALPN `stellavc/1`，仍会看到客户端证书要求 |
 | 可选填充降低包长分析价值 | △ | `padding.mode=handshake|buckets` 可把握手/UDP 包填到固定档位；仅缓解，不消除 |
 | 抗 IP/端口封锁 | ✖ | 可换端口/IP、可套 CDN/中转，但那是运维手段，不是协议保证 |
 
@@ -154,7 +154,7 @@ StellaVC 是**代理型** VPN（类似 Shadowsocks/Trojan/WireGuard 出口），
 | `hybrid-preferred` (1) | 优先混合组，可回退经典 | 接受混合或经典；`VerifyConnection` 把 `DowngradeError` 当作**信号**而非失败，由 `authenticate` 按设备策略决定拒绝/记录 | △（取决于协商结果） | ✔ 记录 `Downgrades`、告警日志、审计 |
 | `hybrid-required` (2) | 只提供混合组 | 只接受混合组；非混合 ClientHello 直接握手失败 | ✔ | ✔ 失败可见，不会静默降级 |
 
-默认服务端策略为 `hybrid-preferred`（`server.DefaultConfig`），客户端默认 `hybrid-required`（`client.Profile.PolicyValue` 中空值映射到 Required）。生产建议服务端显式设为 `hybrid-required`。
+默认服务端策略为 `hybrid-required`（`server.DefaultConfig` 与 `init --policy` 默认值；v1.1.x 起），客户端默认 `hybrid-required`（空值映射到 Required）。`hybrid-preferred` 必须显式配置，并持续监控降级告警。
 注意 Go 侧 `GODEBUG=tlsmlkem=0` 会禁用 ML-KEM；仅在测试降级用例时使用，生产 systemd 单元不应设置该变量（见 06-security-audit.md 的降级复现步骤）。
 
 **设备级粘滞降级防护**（`server.authenticate`，实现核对）：服务端记录每个设备上次协商的组（`devices.last_hybrid`）。若某设备此前用过混合组、本次却协商到经典组，则：

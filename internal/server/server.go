@@ -74,6 +74,11 @@ type Server struct {
 	h3addr    string
 	h3limiter *subLimiter
 
+	// Same-port h3 cover dispatch (see quicCoverHandler / quicMuxTLSConfig).
+	coverH3     *http3.Server
+	h3QuicMu    sync.Mutex
+	h3QuicConns map[*quic.Conn]struct{}
+
 	fallback  *http.Server
 	fbLn      net.Listener
 	fbAddr    string
@@ -192,7 +197,22 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 		return nil
 	}
-	ln, err := quic.ListenAddr(s.cfg.Listen, s.tlsConf, s.quicCfg)
+	tlsCfg := s.tlsConf
+	qcfg := s.quicCfg
+	if s.cfg.CoverOnQuic {
+		// Serve an h3 cover site on the same UDP port for h3 ALPN probes while
+		// keeping the StellaVC/1 ALPN on mTLS.
+		tlsCfg = s.quicMuxTLSConfig()
+		qcopy := *s.quicCfg
+		qcopy.EnableDatagrams = true
+		qcfg = &qcopy
+		s.coverH3 = &http3.Server{
+			Handler:         s.quicCoverHandler(),
+			EnableDatagrams: true,
+			QUICConfig:      qcfg,
+		}
+	}
+	ln, err := quic.ListenAddr(s.cfg.Listen, tlsCfg, qcfg)
 	if err != nil {
 		return err
 	}
@@ -249,6 +269,10 @@ func (s *Server) Serve(ctx context.Context) error {
 			}
 			return err
 		}
+		if s.coverH3 != nil && conn.ConnectionState().TLS.NegotiatedProtocol == http3.NextProtoH3 {
+			go s.serveH3OnQuic(conn)
+			continue
+		}
 		go s.handleConn(ctx, conn)
 	}
 }
@@ -266,6 +290,14 @@ func (s *Server) Close() error {
 		if s.ln != nil {
 			err = s.ln.Close()
 		}
+		if s.coverH3 != nil {
+			err = errors.Join(err, s.coverH3.Close())
+		}
+		s.h3QuicMu.Lock()
+		for conn := range s.h3QuicConns {
+			_ = conn.CloseWithError(0, "server shutdown")
+		}
+		s.h3QuicMu.Unlock()
 		if s.h3 != nil {
 			err = errors.Join(err, s.h3.Close())
 		}
