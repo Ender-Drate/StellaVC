@@ -50,6 +50,13 @@ func newHarness(t *testing.T, policy string) *harness {
 
 func newHarnessOpts(t *testing.T, policy string, udp bool) *harness {
 	t.Helper()
+	return newHarnessConfigured(t, policy, udp, nil)
+}
+
+// newHarnessConfigured is newHarnessOpts with a hook to mutate the server
+// configuration before initialisation (used by certificate-renewal tests).
+func newHarnessConfigured(t *testing.T, policy string, udp bool, configure func(*server.Config)) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := server.DefaultConfig()
 	cfg.StateDir = dir
@@ -60,6 +67,9 @@ func newHarnessOpts(t *testing.T, policy string, udp bool) *harness {
 	cfg.RekeyAfter = 0
 	cfg.UDP = udp
 	cfg.MTU = 1280
+	if configure != nil {
+		configure(cfg)
+	}
 	if err := server.Initialise(cfg, server.InitOptions{}); err != nil {
 		t.Fatalf("initialise: %v", err)
 	}

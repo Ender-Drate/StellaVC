@@ -55,7 +55,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `stellavc-client - StellaVC/1 client
 
 Usage:
-  stellavc-client run   --profile FILE [--socks ADDR] [--http ADDR] [--debug]
+  stellavc-client run   --profile FILE [--socks ADDR] [--http ADDR] [--debug] [--no-renew]
   stellavc-client fetch --url URL --out FILE [--ca FILE] [--insecure]
   stellavc-client version
 `)
@@ -67,6 +67,7 @@ func cmdRun(args []string) error {
 	socks := fs.String("socks", "", "override SOCKS5 listen address")
 	httpAddr := fs.String("http", "", "override HTTP proxy listen address")
 	debug := fs.Bool("debug", false, "debug logging")
+	noRenew := fs.Bool("no-renew", false, "disable automatic certificate renewal on startup")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -77,23 +78,42 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	lvl := slog.LevelInfo
+	if *debug {
+		lvl = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if !*noRenew && prof.NeedsRenewal(time.Now()) {
+		rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		next, rerr := client.Renew(rctx, prof, nil)
+		cancel()
+		switch {
+		case rerr == nil:
+			if serr := client.SaveProfile(*profilePath, next); serr != nil {
+				logger.Warn("certificate renewed but profile could not be saved", "err", serr)
+			} else {
+				logger.Info("certificate renewed", "expires", expiryString(next))
+			}
+			prof = next
+		case errors.Is(rerr, client.ErrRenewalNotDue):
+			logger.Debug("certificate renewal not due yet")
+		default:
+			logger.Warn("certificate renewal failed; continuing with the current certificate", "err", rerr)
+		}
+	}
 	if *socks != "" {
 		prof.SocksListen = *socks
 	}
 	if *httpAddr != "" {
 		prof.HTTPListen = *httpAddr
 	}
-	lvl := slog.LevelInfo
-	if *debug {
-		lvl = slog.LevelDebug
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
 	c, err := client.New(prof, logger)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Establish the session eagerly so authentication/policy errors surface
 	// immediately instead of on the first proxied connection.
@@ -182,4 +202,13 @@ func cmdFetch(args []string) error {
 	}
 	fmt.Printf("profile written to %s (device %s, server %s)\n", *out, prof.DeviceID, prof.Server)
 	return nil
+}
+
+// expiryString formats the device certificate expiry for log output.
+func expiryString(p *client.Profile) string {
+	t, err := p.CertExpiry()
+	if err != nil {
+		return "unknown"
+	}
+	return t.UTC().Format(time.RFC3339)
 }
