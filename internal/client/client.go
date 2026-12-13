@@ -253,8 +253,21 @@ func (c *Client) Session(ctx context.Context) (*Session, error) {
 	return sess, nil
 }
 
-func (c *Client) invalidate(s *Session) {
+// Close tears down the current session (if any). The client can be reused:
+// the next Session/Dial call establishes a fresh connection.
+func (c *Client) Close() error {
 	c.mu.Lock()
+	sess := c.sess
+	c.sess = nil
+	c.mu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	sess.closed.Store(true)
+	return sess.conn.CloseWithError(0, "client closed")
+}
+
+func (c *Client) invalidate(s *Session) {	c.mu.Lock()
 	if c.sess == s {
 		c.sess = nil
 	}

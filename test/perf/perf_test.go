@@ -52,9 +52,17 @@ type perfEnv struct {
 	srv  *server.Server
 	wire *countingPacketConn
 	cl   *client.Client
+	prof *client.Profile
 }
 
 func newPerfEnv(tb testing.TB, policy string, mtu int) *perfEnv {
+	tb.Helper()
+	return newPerfEnvDial(tb, policy, mtu, "")
+}
+
+// newPerfEnvDial is newPerfEnv with an explicit address the client dials,
+// which allows routing the QUIC connection through an impairment proxy.
+func newPerfEnvDial(tb testing.TB, policy string, mtu int, dial string) *perfEnv {
 	tb.Helper()
 	dir := tb.TempDir()
 	cfg := server.DefaultConfig()
@@ -77,6 +85,10 @@ func newPerfEnv(tb testing.TB, policy string, mtu int) *perfEnv {
 	if err != nil {
 		tb.Fatal(err)
 	}
+	// Large socket buffers keep bursts (and the impairment proxy) from
+	// dropping datagrams in the kernel.
+	_ = udp.SetReadBuffer(4 << 20)
+	_ = udp.SetWriteBuffer(4 << 20)
 	cpc := &countingPacketConn{PacketConn: udp}
 	ctx, cancel := context.WithCancel(context.Background())
 	tb.Cleanup(func() { cancel(); srv.Close(); udp.Close() })
@@ -122,11 +134,14 @@ func newPerfEnv(tb testing.TB, policy string, mtu int) *perfEnv {
 		CertPEM: string(devCert.CertPEM), KeyPEM: string(devCert.KeyPEM),
 		UDP: true, MTU: mtu, DeviceID: dev.ID,
 	}
+	if dial != "" {
+		prof.Server = dial
+	}
 	cl, err := client.New(prof, quietLogger())
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return &perfEnv{srv: srv, wire: cpc, cl: cl}
+	return &perfEnv{srv: srv, wire: cpc, cl: cl, prof: prof}
 }
 
 // BenchmarkTLSHandshake measures full TLS 1.3 handshake latency and bytes with
