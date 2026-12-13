@@ -9,6 +9,7 @@ package store
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -37,8 +38,9 @@ var (
 
 // Store wraps the SQLite database and the at-rest encryption key.
 type Store struct {
-	db   *sql.DB
-	aead cipher.AEAD
+	db     *sql.DB
+	aead   cipher.AEAD
+	master []byte
 }
 
 // Subscription token prefix. Tokens look like nvpsub_<43 base64url chars>.
@@ -67,12 +69,27 @@ func Open(path string, masterKey []byte) (*Store, error) {
 	}
 	db.SetMaxOpenConns(8)
 	db.SetMaxIdleConns(8)
-	s := &Store{db: db, aead: aead}
+	s := &Store{db: db, aead: aead, master: append([]byte(nil), masterKey...)}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// Capability derives a purpose-bound token from the master key. It is used for
+// narrow authorisations (such as certificate renewal) so the long-lived
+// subscription token never has to be copied into client profiles. Deriving a
+// new capability from a changed input (e.g. a new certificate serial)
+// invalidates the previous one.
+func (s *Store) Capability(scope string, parts ...string) string {
+	h := hmac.New(sha256.New, s.master)
+	h.Write([]byte(scope))
+	for _, p := range parts {
+		h.Write([]byte{0})
+		h.Write([]byte(p))
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
 // Close closes the database.

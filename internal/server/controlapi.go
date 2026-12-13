@@ -380,6 +380,11 @@ func (s *Server) setDisabled(raw json.RawMessage, disabled bool) (any, error) {
 }
 
 func (s *Server) subscriptionURL(token string) string {
+	return s.subscriptionBase() + "/api/v1/sub/" + token
+}
+
+// subscriptionBase returns the public base URL of the subscription listener.
+func (s *Server) subscriptionBase() string {
 	base := s.cfg.SubscriptionBaseURL
 	if base == "" {
 		host, port, err := net.SplitHostPort(s.cfg.SubscriptionListen)
@@ -391,7 +396,14 @@ func (s *Server) subscriptionURL(token string) string {
 			base += ":" + port
 		}
 	}
-	return base + "/api/v1/sub/" + token
+	return base
+}
+
+// renewURL is the per-device certificate renewal endpoint. It deliberately
+// carries no secret: the request is authorised by the capability handle in the
+// profile.
+func (s *Server) renewURL(deviceID string) string {
+	return s.subscriptionBase() + "/api/v1/renew/" + deviceID
 }
 
 func decodeArgs(raw json.RawMessage, v any) error {

@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func validBase() *Config {
 	cfg := DefaultConfig()
@@ -62,5 +65,31 @@ func TestFlowControlValidation(t *testing.T) {
 				t.Fatalf("expected validation error")
 			}
 		})
+	}
+}
+
+func TestDeviceCertLifecycleValidation(t *testing.T) {
+	cfg := validBase()
+	cfg.DeviceCertTTL = 0
+	cfg.DeviceRenewWindow = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("defaults must validate: %v", err)
+	}
+	if cfg.DeviceCertTTL.Duration() != 30*24*time.Hour || cfg.DeviceRenewWindow.Duration() != 7*24*time.Hour {
+		t.Fatalf("unexpected lifecycle defaults: %v / %v", cfg.DeviceCertTTL, cfg.DeviceRenewWindow)
+	}
+
+	windowTooLong := validBase()
+	windowTooLong.DeviceCertTTL = Duration(time.Hour)
+	windowTooLong.DeviceRenewWindow = Duration(2 * time.Hour)
+	if err := windowTooLong.Validate(); err == nil {
+		t.Fatal("renew window larger than TTL must be rejected")
+	}
+
+	ttlTooShort := validBase()
+	ttlTooShort.DeviceCertTTL = Duration(30 * time.Minute)
+	ttlTooShort.DeviceRenewWindow = Duration(time.Minute)
+	if err := ttlTooShort.Validate(); err == nil {
+		t.Fatal("device_cert_ttl below 1h must be rejected")
 	}
 }
