@@ -59,7 +59,12 @@ func encodeKey(key crypto.Signer) ([]byte, error) {
 
 // NewCA creates a self-signed Ed25519 certificate authority.
 func NewCA(commonName string, ttl time.Duration) (*CertPair, error) {
-	key, err := NewSigner()
+	return NewCAWith(commonName, ttl, AlgorithmEd25519)
+}
+
+// NewCAWith creates a self-signed certificate authority using alg.
+func NewCAWith(commonName string, ttl time.Duration, alg KeyAlgorithm) (*CertPair, error) {
+	key, err := NewSignerWith(alg)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +99,12 @@ func NewCA(commonName string, ttl time.Duration) (*CertPair, error) {
 }
 
 func (ca *CertPair) issue(tmpl *x509.Certificate) (*CertPair, error) {
-	key, err := NewSigner()
+	return ca.issueWith(tmpl, AlgorithmEd25519)
+}
+
+// issueWith issues tmpl using a leaf key generated with alg.
+func (ca *CertPair) issueWith(tmpl *x509.Certificate, alg KeyAlgorithm) (*CertPair, error) {
+	key, err := NewSignerWith(alg)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +142,11 @@ func (ca *CertPair) baseTemplate(cn string, ttl time.Duration, usage x509.ExtKey
 // IssueServer issues a server certificate for the given hosts (DNS names or IP
 // literals).
 func (ca *CertPair) IssueServer(hosts []string, ttl time.Duration) (*CertPair, error) {
+	return ca.IssueServerWith(hosts, ttl, AlgorithmEd25519)
+}
+
+// IssueServerWith issues a server certificate whose leaf key uses alg.
+func (ca *CertPair) IssueServerWith(hosts []string, ttl time.Duration, alg KeyAlgorithm) (*CertPair, error) {
 	tmpl := ca.baseTemplate("stellavc-server", ttl, x509.ExtKeyUsageServerAuth)
 	for _, h := range hosts {
 		if ip := net.ParseIP(h); ip != nil {
@@ -143,17 +158,22 @@ func (ca *CertPair) IssueServer(hosts []string, ttl time.Duration) (*CertPair, e
 	if len(tmpl.IPAddresses) == 0 && len(tmpl.DNSNames) == 0 {
 		return nil, errors.New("nvpcrypto: server certificate needs at least one host")
 	}
-	return ca.issue(tmpl)
+	return ca.issueWith(tmpl, alg)
 }
 
 // IssueClient issues a client certificate for a device. The device ID is the
 // certificate CN and is what the server authorises against.
 func (ca *CertPair) IssueClient(deviceID string, ttl time.Duration) (*CertPair, error) {
+	return ca.IssueClientWith(deviceID, ttl, AlgorithmEd25519)
+}
+
+// IssueClientWith issues a device certificate whose leaf key uses alg.
+func (ca *CertPair) IssueClientWith(deviceID string, ttl time.Duration, alg KeyAlgorithm) (*CertPair, error) {
 	if deviceID == "" {
 		return nil, errors.New("nvpcrypto: empty device id")
 	}
 	tmpl := ca.baseTemplate("device:"+deviceID, ttl, x509.ExtKeyUsageClientAuth)
-	return ca.issue(tmpl)
+	return ca.issueWith(tmpl, alg)
 }
 
 // SelfSignedServer builds a standalone server certificate (no CA), used for
