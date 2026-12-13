@@ -221,3 +221,7 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 - **定长填充（`padding.mode: full`）已实现**：握手固定 1024B，每个 UDP 数据报固定 1200B；TCP/QUIC 流内字节仍随业务变化，只降低包长分析价值。默认 off；小包开销显著（64B 载荷约 18×）。
 - **IP 直连免 SNI 已支持**：profile 的 `server_name` 为 IP 时 Go TLS 不发送 SNI，证书由 CA + SPKI pin 校验；证书需含该 IP 的 SAN（`stellavc-server init --extra-sans <IP>`）。ECH 未实现，且服务端 IP 本身仍可见（单服务器代理固有）。
 - 仅"域名 + 默认填充"的部署仍会暴露 SNI 与可变包长；这两项是缓解而非消除。
+## 多端点与 pacing（v1.1+）
+
+- **多端点故障切换**：`extra_endpoints` → profile `server_fallbacks`；客户端单端点尝试上限 3s，失败后按序切换。只缓解单 IP/端口被封，**所有端点/协议被封时仍不可用**；所有端点必须是同一部署（同 CA、`server_name`、pin）。
+- **UDP pacing/jitter**：`shaping.pacing_ms` / `jitter_ms` 只作用于代理的 UDP 数据报（QUIC DATAGRAM 与 h3 CONNECT-UDP），**不整形 TCP/QUIC 流**，不承诺恒定速率；pacing=5ms 时单关联速率上限约 200 包/秒，jitter 增加平均延迟（约 jitter/2）。

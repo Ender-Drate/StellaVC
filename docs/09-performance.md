@@ -152,3 +152,9 @@ h3 profile 的可选传输（`transport: h3`）在同一套用户态损伤工装
 - 只影响 UDP DATAGRAM 路径与握手；TCP 流（QUIC STREAM）内字节仍随业务变化；
 - 实测（`internal/server/tm_batch2_test.go`）：`Datagram.Encode(64B payload, bucket=1200)` 长度为 1200B；e2e UDP 回显正常；
 - 默认仍为 `padding.mode: off`；仅在确有包长分析威胁时启用。
+## 10. 多端点切换与 pacing 实测
+
+- 故障切换（主端点不可达、fallback 可用）：QUIC **3.014s**、h3 **3.002s**（单端点尝试上限 3s；含一次完整 fallback 握手）；
+- pacing：`pacing_ms=5` 连发 5 个 UDP 数据报耗时 **22.1ms**（≥(5-1)×5ms），回显全部正常；
+- jitter 未做吞吐测量；理论单关联 UDP 速率上限 ≈ `1000 / pacing_ms` 包/秒，平均延迟增加约 `jitter_ms/2`；
+- 测试：`internal/server/tm_batch3_test.go`（`TestEndpointFailoverQUIC/H3`、`TestShapingPacing`）。

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mathrand "math/rand"
 	"net"
 	"os"
 	"strings"
@@ -46,6 +47,9 @@ type Client struct {
 	sess *Session
 	h3   *h3Client
 	fb   *fallbackClient
+	// endpoint is the server address that produced the current session.
+	epMu     sync.Mutex
+	endpoint string
 
 	hybridOnce atomic.Bool
 	bytesIn    atomic.Uint64
@@ -68,6 +72,33 @@ type Session struct {
 
 	udpMu     sync.Mutex
 	udpAssocs map[uint32]*UDPConn
+
+	// Optional application-level UDP pacing (see Profile.Shaping).
+	shapingPacing time.Duration
+	shapingJitter time.Duration
+	sendMu        sync.Mutex
+	lastSend      time.Time
+}
+
+// pace applies the optional UDP pacing/jitter before a datagram is sent.
+func (s *Session) pace() {
+	if s.shapingPacing <= 0 && s.shapingJitter <= 0 {
+		return
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	now := time.Now()
+	if s.shapingPacing > 0 {
+		if next := s.lastSend.Add(s.shapingPacing); now.Before(next) {
+			time.Sleep(next.Sub(now))
+			now = time.Now()
+		}
+	}
+	if s.shapingJitter > 0 {
+		time.Sleep(time.Duration(mathrand.Int63n(int64(s.shapingJitter)+1)))
+		now = time.Now()
+	}
+	s.lastSend = now
 }
 
 // New builds a client from a profile.
@@ -195,11 +226,69 @@ func (c *Client) Stats() (bytesIn, bytesOut uint64, handshakes int64) {
 	return c.bytesIn.Load(), c.bytesOut.Load(), c.handshakes.Load()
 }
 
-// dialOnce performs the QUIC + StellaVC control handshake and returns a session.
+// endpoints returns the primary server followed by fallbacks, de-duplicated.
+func (c *Client) endpoints() []string {
+	eps := make([]string, 0, 1+len(c.prof.ServerFallbacks))
+	seen := make(map[string]struct{}, 1+len(c.prof.ServerFallbacks))
+	add := func(ep string) {
+		if ep == "" {
+			return
+		}
+		if _, ok := seen[ep]; ok {
+			return
+		}
+		seen[ep] = struct{}{}
+		eps = append(eps, ep)
+	}
+	add(c.prof.Server)
+	for _, ep := range c.prof.ServerFallbacks {
+		add(ep)
+	}
+	return eps
+}
+
+// Endpoint returns the server endpoint used by the current session.
+func (c *Client) Endpoint() string {
+	if c.h3 != nil {
+		return c.h3.Endpoint()
+	}
+	c.epMu.Lock()
+	defer c.epMu.Unlock()
+	return c.endpoint
+}
+
+// dialAttemptTimeout bounds a single endpoint attempt so that a dead primary
+// does not stall failover for the whole handshake timeout.
+const dialAttemptTimeout = 3 * time.Second
+
+// dialOnce performs the QUIC + StellaVC control handshake, trying the primary
+// server and then any configured fallbacks.
 func (c *Client) dialOnce(ctx context.Context) (*Session, error) {
-	conn, err := quic.DialAddr(ctx, c.prof.Server, c.tlsConf, c.qcfg)
+	var lastErr error
+	for _, ep := range c.endpoints() {
+		attemptCtx, cancel := context.WithTimeout(ctx, dialAttemptTimeout)
+		sess, err := c.dialEndpoint(attemptCtx, ep)
+		cancel()
+		if err == nil {
+			c.epMu.Lock()
+			c.endpoint = ep
+			c.epMu.Unlock()
+			return sess, nil
+		}
+		lastErr = err
+		c.log.Warn("endpoint failed; trying next", "endpoint", ep, "err", err)
+	}
+	if lastErr == nil {
+		lastErr = ErrNoSession
+	}
+	return nil, lastErr
+}
+
+// dialEndpoint performs one QUIC + StellaVC handshake against one endpoint.
+func (c *Client) dialEndpoint(ctx context.Context, endpoint string) (*Session, error) {
+	conn, err := quic.DialAddr(ctx, endpoint, c.tlsConf, c.qcfg)
 	if err != nil {
-		return nil, fmt.Errorf("client: dial %s: %w", c.prof.Server, err)
+		return nil, fmt.Errorf("client: dial %s: %w", endpoint, err)
 	}
 	cs := conn.ConnectionState()
 	hybrid := svccrypto.IsHybrid(cs.TLS.CurveID)
@@ -279,7 +368,9 @@ func (c *Client) dialOnce(ctx context.Context) (*Session, error) {
 	sess := &Session{
 		conn: conn, ctrl: ctrl, ID: ack.SessionID, Hybrid: hybrid, Curve: cs.TLS.CurveID,
 		caps: ack.Caps, padBucket: int(ack.PadBucket), client: c,
-		udpAssocs: make(map[uint32]*UDPConn),
+		udpAssocs:     make(map[uint32]*UDPConn),
+		shapingPacing: time.Duration(c.prof.Shaping.PacingMs) * time.Millisecond,
+		shapingJitter: time.Duration(c.prof.Shaping.JitterMs) * time.Millisecond,
 	}
 	c.handshakes.Add(1)
 	sessCtx, cancel := context.WithCancel(context.Background())
@@ -288,7 +379,7 @@ func (c *Client) dialOnce(ctx context.Context) (*Session, error) {
 		go c.udpLoop(sessCtx, sess)
 	}
 	c.log.Info("connected",
-		"server", c.prof.Server, "session", hex.EncodeToString(sess.ID[:]),
+		"server", endpoint, "session", hex.EncodeToString(sess.ID[:]),
 		"group", cs.TLS.CurveID.String(), "hybrid", hybrid, "policy", c.pol.String())
 	return sess, nil
 }
@@ -674,6 +765,9 @@ func (c *Client) openUDPStream(ctx context.Context, target wire.Addr) (*StreamCo
 func (u *UDPConn) Write(p []byte) (int, error) {
 	if u.closed.Load() {
 		return 0, net.ErrClosed
+	}
+	if u.sess != nil {
+		u.sess.pace()
 	}
 	if u.tunnel != nil {
 		return u.tunnel.Write(p)

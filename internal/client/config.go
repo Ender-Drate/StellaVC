@@ -21,11 +21,26 @@ type PaddingConfig struct {
 	Bucket int    `yaml:"bucket" json:"bucket"`
 }
 
+// ShapingConfig configures optional application-level pacing for UDP
+// datagrams. It does not shape TCP/QUIC stream packets and does not provide a
+// constant bitrate.
+type ShapingConfig struct {
+	// PacingMs is the minimum interval between proxied UDP datagrams (0..1000).
+	PacingMs int `yaml:"pacing_ms" json:"pacing_ms"`
+	// JitterMs adds a random 0..JitterMs delay before each datagram (0..1000).
+	JitterMs int `yaml:"jitter_ms" json:"jitter_ms"`
+}
+
 // Profile is the client configuration. It is also the payload served by the
 // subscription endpoint, so it carries the device certificate and key.
 type Profile struct {
 	// Server is the QUIC endpoint, host:port.
 	Server string `yaml:"server" json:"server"`
+	// ServerFallbacks are additional host:port endpoints tried in order when
+	// the primary server is unreachable (same deployment/CA/pin required).
+	ServerFallbacks []string `yaml:"server_fallbacks,omitempty" json:"server_fallbacks,omitempty"`
+	// Shaping configures optional UDP pacing/jitter (0 disables).
+	Shaping ShapingConfig `yaml:"shaping,omitempty" json:"shaping,omitempty"`
 	// ServerName is the TLS server name used for verification.
 	ServerName string `yaml:"server_name" json:"server_name"`
 	// Pin is the hex SHA-256 SPKI pin of the server certificate.
@@ -102,6 +117,14 @@ func (p *Profile) Validate() error {
 	}
 	if _, _, err := net.SplitHostPort(p.Server); err != nil {
 		return fmt.Errorf("client: server must be host:port: %w", err)
+	}
+	for _, ep := range p.ServerFallbacks {
+		if _, _, err := net.SplitHostPort(ep); err != nil {
+			return fmt.Errorf("client: server_fallbacks entry %q must be host:port: %w", ep, err)
+		}
+	}
+	if p.Shaping.PacingMs < 0 || p.Shaping.PacingMs > 1000 || p.Shaping.JitterMs < 0 || p.Shaping.JitterMs > 1000 {
+		return fmt.Errorf("client: shaping pacing_ms/jitter_ms must be 0..1000")
 	}
 	if p.CAPEM == "" || p.CertPEM == "" || p.KeyPEM == "" {
 		return fmt.Errorf("client: ca_pem, cert_pem and key_pem are required")
