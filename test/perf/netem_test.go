@@ -1,6 +1,7 @@
 package perf
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"stellavc/internal/client"
+	"stellavc/internal/server"
 	"stellavc/internal/wire"
 )
 
@@ -299,4 +301,177 @@ func measureUDPDelivery(t *testing.T, cl *client.Client, n int, rttHint time.Dur
 		}
 	}
 	return float64(got) / float64(n) * 100
+}
+// newSourceServer accepts one connection, reads "N\n" and writes N bytes.
+func newSourceServer(tb testing.TB) net.Listener {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				br := bufio.NewReaderSize(c, 4096)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				var n int64
+				if _, err := fmt.Sscanf(line, "%d", &n); err != nil {
+					return
+				}
+				_, _ = io.CopyN(c, zeroReader{}, n)
+			}()
+		}
+	}()
+	tb.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// transfer measures a single-stream upload (client writes) or download
+// (client reads) in MiB/s.
+func transfer(t *testing.T, cl *client.Client, target wire.Addr, n int, download bool) float64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	sc, err := cl.DialTCP(ctx, target)
+	if err != nil {
+		return 0
+	}
+	defer sc.Close()
+	start := time.Now()
+	if download {
+		if _, err := fmt.Fprintf(sc, "%d\n", n); err != nil {
+			return 0
+		}
+		if _, err := io.CopyN(io.Discard, sc, int64(n)); err != nil {
+			return 0
+		}
+	} else {
+		if _, err := fmt.Fprintf(sc, "%d\n", n); err != nil {
+			return 0
+		}
+		if _, err := io.CopyN(sc, zeroReader{}, int64(n)); err != nil {
+			return 0
+		}
+		ack := make([]byte, 3)
+		if _, err := io.ReadFull(sc, ack); err != nil {
+			return 0
+		}
+	}
+	return float64(n) / time.Since(start).Seconds() / (1 << 20)
+}
+
+// TestNetemWindowAB compares the default flow-control/buffer settings with a
+// tuned profile on emulated WAN paths, in both directions.
+func TestNetemWindowAB(t *testing.T) {
+	if os.Getenv("NVP_NETEM") == "" {
+		t.Skip("set NVP_NETEM=1 to run the tuning A/B")
+	}
+	type spec struct {
+		name   string
+		server func(*server.Config)
+		client func(*client.Profile)
+	}
+	serverTune := func(c *server.Config) {
+		c.InitialStreamWindow = 4 << 20
+		c.MaxStreamWindow = 32 << 20
+		c.InitialConnWindow = 16 << 20
+		c.MaxConnWindow = 128 << 20
+		c.RelayBuffer = 128 << 10
+	}
+	clientTune := func(p *client.Profile) {
+		p.InitialStreamWindow = 4 << 20
+		p.MaxStreamWindow = 32 << 20
+		p.InitialConnWindow = 16 << 20
+		p.MaxConnWindow = 128 << 20
+	}
+	windowTune := func(c *server.Config) {
+		c.InitialStreamWindow = 4 << 20
+		c.MaxStreamWindow = 32 << 20
+		c.InitialConnWindow = 16 << 20
+		c.MaxConnWindow = 128 << 20
+	}
+	relayTune := func(c *server.Config) { c.RelayBuffer = 128 << 10 }
+	specs := []spec{
+		{name: "baseline"},
+		{name: "server-only", server: serverTune},
+		{name: "client-only", client: clientTune},
+		{name: "tuned", server: serverTune, client: clientTune},
+		{name: "windows-only", server: windowTune},
+		{name: "relay-only", server: relayTune},
+	}
+	type row struct {
+		name                string
+		rttMs               int
+		handshakeMs         float64
+		upload, downloadMbs float64
+	}
+	var rows []row
+	for _, sc := range []struct{ mtu, rttMs int }{{1280, 20}, {1280, 100}} {
+		for _, sp := range specs {
+			env := newPerfEnvTuned(t, "hybrid-required", sc.mtu, "", sp.server)
+			proxy := newImpairProxy(t, env.srv.Addr(), netImpair{rtt: time.Duration(sc.rttMs) * time.Millisecond})
+			prof := *env.prof
+			prof.Server = proxy.addr()
+			if sp.client != nil {
+				sp.client(&prof)
+			}
+			cl, err := client.New(&prof, quietLogger())
+			if err != nil {
+				t.Fatalf("client: %v", err)
+			}
+			hsCtx, hsCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			start := time.Now()
+			if _, err := cl.Session(hsCtx); err != nil {
+				hsCancel()
+				cl.Close()
+				proxy.Close()
+				t.Fatalf("%s rtt=%d handshake: %v", sp.name, sc.rttMs, err)
+			}
+			hs := float64(time.Since(start).Microseconds()) / 1000
+			hsCancel()
+
+			chunk := 32 << 20
+			if sc.rttMs >= 100 {
+				chunk = 16 << 20
+			}
+			sink := newSinkServer(t)
+			sinkTarget, _ := wire.ParseAddr(sink.Addr().String())
+			up := transfer(t, cl, sinkTarget, chunk, false)
+			sink.Close()
+			// Use a fresh connection for the download leg so upload state
+			// (flow-control autotuning, relay buffers) cannot skew it.
+			cl.Close()
+			cl2, err := client.New(&prof, quietLogger())
+			if err != nil {
+				t.Fatalf("client down: %v", err)
+			}
+			dlCtx, dlCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			if _, err := cl2.Session(dlCtx); err != nil {
+				dlCancel()
+				t.Fatalf("%s rtt=%d download handshake: %v", sp.name, sc.rttMs, err)
+			}
+			dlCancel()
+
+			src := newSourceServer(t)
+			srcTarget, _ := wire.ParseAddr(src.Addr().String())
+			down := transfer(t, cl2, srcTarget, chunk, true)
+			cl2.Close()
+			proxy.Close()
+			rows = append(rows, row{name: sp.name, rttMs: sc.rttMs, handshakeMs: hs, upload: up, downloadMbs: down})
+			fmt.Printf("%-12s rtt=%3dms handshake=%6.1fms upload=%7.2f MB/s download=%7.2f MB/s\n",
+				sp.name, sc.rttMs, hs, up, down)
+		}
+	}
+	fmt.Println("\n| config | RTT | handshake (ms) | upload (MB/s) | download (MB/s) |")
+	fmt.Println("| --- | --- | --- | --- | --- |")
+	for _, r := range rows {
+		fmt.Printf("| %s | %d ms | %.1f | %.2f | %.2f |\n", r.name, r.rttMs, r.handshakeMs, r.upload, r.downloadMbs)
+	}
 }

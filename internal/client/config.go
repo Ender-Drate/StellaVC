@@ -43,6 +43,12 @@ type Profile struct {
 	UDP bool `yaml:"udp" json:"udp"`
 	// MTU is the QUIC initial packet size.
 	MTU int `yaml:"mtu" json:"mtu"`
+	// Flow-control windows in bytes; zero keeps the built-in defaults
+	// (512 KiB / 8 MiB / 2 MiB / 32 MiB). Raise them on high-BDP paths.
+	InitialStreamWindow uint64 `yaml:"initial_stream_window" json:"initial_stream_window"`
+	MaxStreamWindow     uint64 `yaml:"max_stream_window" json:"max_stream_window"`
+	InitialConnWindow   uint64 `yaml:"initial_connection_window" json:"initial_connection_window"`
+	MaxConnWindow       uint64 `yaml:"max_connection_window" json:"max_connection_window"`
 	// Padding configures optional traffic shaping.
 	Padding PaddingConfig `yaml:"padding" json:"padding"`
 	// DeviceID and DeviceName are informational, filled by the subscription.

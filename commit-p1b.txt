@@ -1,0 +1,13 @@
+P1b：流控窗口与 relay 缓冲可配置，A/B 数据入档
+
+- 服务端 config.yaml：initial_stream_window / max_stream_window /
+  initial_connection_window / max_connection_window / relay_buffer，
+  默认值与原常量一致（既有部署行为不变），零值回退默认
+- 客户端 profile：同名四个窗口字段（可选，默认不变）
+- relay 缓冲池按配置大小创建（Server.relayPool）
+- 校验：初始≤上限、窗口 16KiB..1GiB、relay 16KiB..1MiB；新增单测
+- 基准：TestNetemWindowAB 增加 server-only/client-only/windows-only/
+  relay-only 对照，下载改用独立连接避免串扰
+- docs/09 §6：A/B 结论（窗口 +9~10%，relay 128KiB 无收益，默认不改）
+
+(#23)

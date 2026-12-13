@@ -71,6 +71,8 @@ type Server struct {
 	sessions map[[16]byte]*Session
 	byDevice map[string]map[[16]byte]struct{}
 
+	relayPool sync.Pool
+
 	metrics   Metrics
 	closeOnce sync.Once
 
@@ -112,6 +114,10 @@ func New(cfg *Config, logger *slog.Logger) (*Server, error) {
 		sessions: make(map[[16]byte]*Session),
 		byDevice: make(map[string]map[[16]byte]struct{}),
 	}
+	s.relayPool.New = func() any {
+		b := make([]byte, cfg.RelayBuffer)
+		return &b
+	}
 	tlsConf, err := svccrypto.ServerTLSConfig(identity, ca.Cert, pol, s.authenticate)
 	if err != nil {
 		st.Close()
@@ -123,10 +129,10 @@ func New(cfg *Config, logger *slog.Logger) (*Server, error) {
 		HandshakeIdleTimeout:           cfg.HandshakeTimeout.Duration(),
 		MaxIncomingStreams:             cfg.MaxStreams,
 		MaxIncomingUniStreams:          16,
-		InitialStreamReceiveWindow:     512 * 1024,
-		MaxStreamReceiveWindow:         8 * 1024 * 1024,
-		InitialConnectionReceiveWindow: 2 * 1024 * 1024,
-		MaxConnectionReceiveWindow:     32 * 1024 * 1024,
+		InitialStreamReceiveWindow:     cfg.InitialStreamWindow,
+		MaxStreamReceiveWindow:         cfg.MaxStreamWindow,
+		InitialConnectionReceiveWindow: cfg.InitialConnWindow,
+		MaxConnectionReceiveWindow:     cfg.MaxConnWindow,
 		EnableDatagrams:                cfg.UDP,
 		InitialPacketSize:              uint16(cfg.MTU),
 		Allow0RTT:                      false,
