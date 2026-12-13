@@ -129,3 +129,19 @@ A/B 条件：仿真 20/100 ms RTT、无丢包、MTU 1280；上传 32/16 MiB、�
 - **relay 缓冲 32→128 KiB 无收益**（两 RTT 均与 baseline 持平），保持 32 KiB 默认，避免每流内存翻倍。
 - 默认值暂不改变：收益 ~10% 且需要更多真实网络样本；高 BDP 链路（>100 ms 或多跳）建议在配置里显式启用 `tuned` 值。
 - 未测/未改：内核 UDP 收发缓冲（Windows 无法可靠设置，需 Linux 主机验证）、丢包场景下的窗口调优、拥塞控制（quic-go 0.66 未暴露 CC 选择，仅 Reno/CUBIC 内部实现）。
+## 7. h3/MASQUE 传输与 QUIC 对比（v1.1+）
+
+h3 profile 的可选传输（`transport: h3`）在同一套用户态损伤工装下与默认 QUIC 对比（Windows 11 / Go 1.27.5 / loopback，单流上传，20/100 ms RTT，无丢包）：
+
+| 传输 | RTT | 握手 | 单流吞吐 | UDP 送达 |
+| --- | --- | --- | --- | --- |
+| QUIC（默认，mTLS） | 20 ms | 84.4 ms | 63.06 MB/s | 100% |
+| h3（令牌认证） | 20 ms | 41.9 ms | 55.86 MB/s | 100% |
+| QUIC | 100 ms | 403.2 ms | 7.97 MB/s | 100% |
+| h3 | 100 ms | 201.7 ms | 7.88 MB/s | 100% |
+
+- h3 握手约为 QUIC 的一半：h3 = TLS 1.3（1 RTT）+ 首个 CONNECT；QUIC 还包含 NVP HELLO/ACK 与客户端证书（≈4 RTT）；
+- 吞吐：20 ms 下 h3 低约 11%（HTTP/3 帧与每请求流开销），100 ms 下基本持平；UDP 送达无损；
+- 回退路径（UDP 不可用 → HTTP/1.1 CONNECT over TLS）：TLS 握手 1.6 ms、隧道吞吐 665.74 MB/s（loopback），h3 探测失败到回退约 3.0 s；
+- 数据来自 `test/perf`（`NVP_H3BENCH=1 go test ./test/perf -run TestH3VsQUIC`）与 `internal/server` 的 h3 测试，详见 [15-h3-masque-design.md](./15-h3-masque-design.md) §6.3；
+- 仍为仿真/loopback，不代表真实 ISP；真实网络与主动探测对抗未评估。

@@ -69,9 +69,9 @@
 
 | 性质 | 结论 | 说明 |
 | --- | --- | --- |
-| 看起来像普通 QUIC/HTTP3 流量 | △ | 使用标准 QUIC + TLS 1.3，因此与 HTTP/3 同族；但 ALPN `stellavc/1` 与端口可被识别 |
-| 抗 DPI 协议指纹识别 | ✖ | 未实现 TLS ClientHello 指纹伪装、域前置、ECH、包长/时序整形 |
-| 抗主动探测（服务端对未知流量伪装） | ✖ | 未实现“无正确凭据即伪装成 Web 服务器” |
+| 看起来像普通 QUIC/HTTP3 流量 | △（默认）/ ✔（可选 h3 profile） | 默认传输 ALPN `stellavc/1` + 客户端证书，可被识别；v1.1+ 可选 `transport: h3`：ALPN `h3`、UDP/443、cover site，见 §10 与 15 |
+| 抗 DPI 协议指纹识别 | ✖（默认）/ △（h3 profile） | h3 profile 降低明显特征，但**未**做 uTLS/QUIC transport parameters 逐项对齐，不承诺不可识别 |
+| 抗主动探测（服务端对未知流量伪装） | △（h3 profile） | 未认证 GET 返回 cover site，未知路径 404、无令牌 CONNECT 401；默认传输仍直接暴露 TLS 客户端证书要求 |
 | 可选填充降低包长分析价值 | △ | `padding.mode=handshake|buckets` 可把握手/UDP 包填到固定档位；仅缓解，不消除 |
 | 抗 IP/端口封锁 | ✖ | 可换端口/IP、可套 CDN/中转，但那是运维手段，不是协议保证 |
 
@@ -179,8 +179,8 @@ StellaVC 是**代理型** VPN（类似 Shadowsocks/Trojan/WireGuard 出口），
 | 阶段 | 方案 | 状态 | 限制 |
 | --- | --- | --- | --- |
 | P0（当前） | Ed25519 证书 + 混合 KE | 已实现 | 身份非 PQ |
-| P1 | 证书链同时携带 Ed25519 与 ML-DSA 双签名（“双证书”），任一验证通过即可 | **未实现** | 需要 x509 自定义解析/验证；Go `crypto/x509` 对 ML‑DSA 证书支持不完整 |
-| P2 | 纯 ML-DSA（FIPS 204）证书 | **未实现** | 证书体积大、链验证与生态（浏览器/系统信任库）支持不足；`crypto/tls` 的证书签名算法支持受限 |
+| P1 | 证书链同时携带 Ed25519 与 ML-DSA 双签名（“双证书”），任一验证通过即可 | **未实现** | 无互操作标准；需自定义混合验证 |
+| P2 | 纯 ML-DSA（FIPS 204）证书 | **底层 API 已 spike 验证（未接配置）** | Go 1.27 `crypto/x509`/`crypto/tls` 已支持 ML-DSA 证书；代价是握手 4.0KB→20.9KB，见 [13-mldsa-spike.md](./13-mldsa-spike.md) |
 | P3 | 混合签名（Ed25519 + ML-DSA）作为 TLS 1.3 证书验证算法 | **未实现** | 依赖 TLS 库扩展；同时保持经典兼容需谨慎设计 |
 
 在迁移完成前，文档与产品文案必须写：“**会话抗量子（混合 KE）；身份认证抗经典对手，不抗量子对手。**”
@@ -270,7 +270,24 @@ StellaVC 是**代理型** VPN（类似 Shadowsocks/Trojan/WireGuard 出口），
 8. **服务端无出口 ACL**：任何已认证设备可让服务端连接任意可达目标（含私网/环回），服务端部署应通过网络策略限制出站范围；这是当前实现的已知缺口（见 08-limitations.md）。
 9. **平台差异**：Windows TUN 未实现；IPv6 双栈未在所有平台验证（见 08-limitations.md）。
 
-## 10. 参考
+## 10. 传输 profile 与吊销语义补充（v1.1+）
+
+本节是 v1.1 之后新增能力的威胁模型增量，细节见 [15-h3-masque-design.md](./15-h3-masque-design.md)、[14-certificate-lifecycle.md](./14-certificate-lifecycle.md)、[08-limitations.md](./08-limitations.md)。
+
+### 11.1 可选 h3/MASQUE 传输（`transport: h3`，默认关闭）
+
+- **改变了什么**：被动观察者看到 ALPN `h3`、UDP/443、同源 cover site，而不是 `stellavc/1` + 客户端证书；
+- **没有改变什么**：服务端仍知道客户端来源与目标地址；不提供匿名；数据仍由 TLS 1.3 保护（混合 KE 保持）；
+- **认证被弱化**：h3 profile 用 TLS 内短周期能力令牌替代 mTLS，设备私钥不参与认证；**只作为抗 DPI 的可选模式**，默认 `transport: quic` 不变；
+- **仍然可被识别**：未做 ECH/uTLS/QUIC transport parameters 逐项对齐，未评估真实 ISP 主动探测；**不承诺不可识别**。
+
+### 11.2 吊销与到期（两条传输一致强制）
+
+- 默认 QUIC：握手期拒绝 revoked/expired 设备；在线会话在吊销时关闭、到期时由定时器关闭；
+- h3/回退：每次 CONNECT 校验设备（吊销/过期）+ 有效订阅；在线隧道在吊销/到期时关闭；
+- **易混淆点**：`sub revoke` 只停发 profile，不吊销设备证书；`admin disable` 不禁用 VPN 设备；Trojan 兼容平面为共享口令，**不受设备吊销影响**（安全旁路，建议不用时关闭）。见 08 §3.8。
+
+## 11. 参考
 
 - RFC 8446 TLS 1.3 — https://www.rfc-editor.org/rfc/rfc8446
 - RFC 9000 QUIC v1 — https://www.rfc-editor.org/rfc/rfc9000
