@@ -3,12 +3,14 @@ package compat
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +47,9 @@ type Stats struct {
 	// BytesIn is client-to-target payload and BytesOut target-to-client.
 	BytesIn  uint64
 	BytesOut uint64
+	// CoverProbes counts HTTP-looking probes that were answered with the cover
+	// site instead of being dropped.
+	CoverProbes int64
 	// Groups counts successful handshakes per negotiated TLS group name,
 	// e.g. "X25519MLKEM768".
 	Groups map[string]int64
@@ -63,6 +68,7 @@ type metrics struct {
 	udpForwards  atomic.Int64
 	bytesIn      atomic.Uint64
 	bytesOut     atomic.Uint64
+	coverProbes  atomic.Int64
 
 	groupMu sync.Mutex
 	groups  map[string]int64
@@ -96,23 +102,31 @@ func (m *metrics) snapshot(active int64) Stats {
 		UDPForwards:       m.udpForwards.Load(),
 		BytesIn:           m.bytesIn.Load(),
 		BytesOut:          m.bytesOut.Load(),
+		CoverProbes:       m.coverProbes.Load(),
 		Groups:            groups,
 	}
 }
 
 // Server is the Trojan-over-TLS compatibility plane.
 type Server struct {
-	cfg     Config
-	log     *slog.Logger
-	tlsConf *tls.Config
-	key     [keyLength]byte
-	limiter *failureLimiter
-	metrics *metrics
+	cfg       Config
+	log       *slog.Logger
+	tlsConf   *tls.Config
+	key       [keyLength]byte
+	hasStatic bool
+	resolve   func([]byte) (Identity, bool)
+	coverHTML []byte
+	limiter   *failureLimiter
+	metrics   *metrics
 
 	ln net.Listener
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
+
+	// devConns tracks live connections per device so revocation can cut them.
+	devMu    sync.Mutex
+	devConns map[string]map[net.Conn]struct{}
 
 	active    atomic.Int64
 	wg        sync.WaitGroup
@@ -131,19 +145,29 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("compat: bad certificate: %w", err)
 	}
 	s := &Server{
-		cfg:     cfg,
-		log:     cfg.Logger,
-		tlsConf: tlsConfig(cert, cfg.Policy),
-		key:     trojanKey(cfg.Password),
-		limiter: newFailureLimiter(failureWindow, failureLimit, failureBlock),
-		metrics: newMetrics(),
-		conns:   make(map[net.Conn]struct{}),
+		cfg:       cfg,
+		log:       cfg.Logger,
+		tlsConf:   tlsConfig(cert, cfg.Policy),
+		key:       trojanKey(cfg.Password),
+		hasStatic: cfg.Password != "",
+		resolve:   cfg.Resolve,
+		coverHTML: cfg.CoverHTML,
+		limiter:   newFailureLimiter(failureWindow, failureLimit, failureBlock),
+		metrics:   newMetrics(),
+		conns:     make(map[net.Conn]struct{}),
+		devConns:  make(map[string]map[net.Conn]struct{}),
+	}
+	if len(s.coverHTML) == 0 {
+		s.coverHTML = []byte(compatCoverPage)
 	}
 	if cfg.Policy == svccrypto.ClassicalOnly {
 		s.log.Warn("SECURITY: trojan compatibility plane uses classical-only key exchange; post-quantum protection is disabled")
 	}
-	if len(cfg.Password) < 16 {
+	if len(cfg.Password) > 0 && len(cfg.Password) < 16 {
 		s.log.Warn("SECURITY: trojan compatibility password is shorter than 16 characters; use a high-entropy password")
+	}
+	if cfg.Password == "" {
+		s.log.Info("trojan compatibility plane uses per-device credentials only (shared password disabled)")
 	}
 	return s, nil
 }
@@ -335,19 +359,42 @@ func (s *Server) handle(raw net.Conn) {
 
 	_ = tconn.SetReadDeadline(time.Now().Add(s.cfg.IdleTimeout))
 	br := bufio.NewReaderSize(&deadlineReader{r: tconn, c: tconn, d: s.cfg.IdleTimeout}, 4096)
-	cmd, tgt, err := readRequest(br, s.key)
-	if err != nil {
-		if errors.Is(err, ErrAuthFailed) {
-			s.metrics.authFailures.Add(1)
-			s.limiter.fail(remote)
-			s.log.Warn("compat: trojan authentication failed", "remote", remote.String())
-		} else {
-			s.metrics.rejected.Add(1)
-			s.limiter.fail(remote)
-			s.log.Warn("compat: malformed trojan request", "remote", remote.String(), "err", err)
-		}
+	line, lerr := readAuthLine(br)
+	if lerr != nil {
+		s.metrics.rejected.Add(1)
+		s.limiter.fail(remote)
+		s.log.Debug("compat: incomplete request header", "remote", remote.String(), "err", lerr)
 		return
 	}
+	identity, ok := s.authenticate(line)
+	if !ok {
+		if looksLikeHTTP(line) {
+			// Browser or active probe: answer like an ordinary website instead
+			// of dropping the connection.
+			s.metrics.coverProbes.Add(1)
+			s.serveCoverFallback(tconn, line)
+			return
+		}
+		s.metrics.authFailures.Add(1)
+		s.limiter.fail(remote)
+		s.log.Warn("compat: trojan authentication failed", "remote", remote.String())
+		return
+	}
+	if !identity.ExpiresAt.IsZero() && time.Now().After(identity.ExpiresAt) {
+		s.metrics.authFailures.Add(1)
+		s.limiter.fail(remote)
+		s.log.Warn("compat: device certificate expired", "remote", remote.String(), "device", identity.DeviceID)
+		return
+	}
+	cmd, tgt, err := readRequestAfterCredential(br)
+	if err != nil {
+		s.metrics.rejected.Add(1)
+		s.limiter.fail(remote)
+		s.log.Warn("compat: malformed trojan request", "remote", remote.String(), "err", err)
+		return
+	}
+	untrack := s.trackDevice(tconn, identity)
+	defer untrack()
 	if cmd != cmdConnect && cmd != cmdUDPAssociate {
 		s.metrics.rejected.Add(1)
 		s.log.Warn("compat: unsupported trojan command", "remote", remote.String(), "command", cmd)
@@ -410,3 +457,125 @@ func closeWrite(c net.Conn) {
 		_ = cw.CloseWrite()
 	}
 }
+
+// authenticate resolves the on-wire credential against per-device identities
+// first, then the optional shared password.
+func (s *Server) authenticate(line []byte) (Identity, bool) {
+	if s.resolve != nil {
+		if id, ok := s.resolve(line); ok {
+			return id, true
+		}
+	}
+	if s.hasStatic && len(line) == keyLength && subtle.ConstantTimeCompare(line, s.key[:]) == 1 {
+		return Identity{}, true
+	}
+	return Identity{}, false
+}
+
+// looksLikeHTTP reports whether the first request line is HTTP (a browser or
+// an active probe) rather than a Trojan credential digest.
+func looksLikeHTTP(line []byte) bool {
+	s := string(line)
+	for _, m := range []string{"GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", "PRI * "} {
+		if strings.HasPrefix(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// serveCoverFallback answers an HTTP-looking probe with the cover page so the
+// listener looks like an ordinary website instead of a service that drops
+// every connection.
+func (s *Server) serveCoverFallback(conn net.Conn, line []byte) {
+	fields := strings.Fields(string(line))
+	method, target := "", ""
+	if len(fields) > 0 {
+		method = fields[0]
+	}
+	if len(fields) > 1 {
+		target = fields[1]
+	}
+	if method != "GET" && method != "HEAD" {
+		_, _ = conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+		return
+	}
+	status, body := "200 OK", s.coverHTML
+	if target != "" && target != "/" && target != "/index.html" {
+		status = "404 Not Found"
+		body = []byte("<!doctype html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>")
+	}
+	header := fmt.Sprintf("HTTP/1.1 %s\r\nDate: %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+		status, time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"), len(body))
+	_, _ = conn.Write([]byte(header))
+	if method == "GET" {
+		_, _ = conn.Write(body)
+	}
+	_ = conn.SetDeadline(time.Time{})
+}
+
+// trackDevice registers a live relay under its device and closes it when the
+// device certificate expires. The returned function unregisters the relay.
+func (s *Server) trackDevice(conn net.Conn, id Identity) func() {
+	if id.DeviceID == "" {
+		return func() {}
+	}
+	s.devMu.Lock()
+	m := s.devConns[id.DeviceID]
+	if m == nil {
+		m = make(map[net.Conn]struct{})
+		s.devConns[id.DeviceID] = m
+	}
+	m[conn] = struct{}{}
+	s.devMu.Unlock()
+	var timer *time.Timer
+	if !id.ExpiresAt.IsZero() {
+		timer = time.AfterFunc(time.Until(id.ExpiresAt), func() {
+			s.log.Info("compat: closing connection at device certificate expiry", "device", id.DeviceID)
+			_ = conn.Close()
+		})
+	}
+	return func() {
+		s.devMu.Lock()
+		if m := s.devConns[id.DeviceID]; m != nil {
+			delete(m, conn)
+			if len(m) == 0 {
+				delete(s.devConns, id.DeviceID)
+			}
+		}
+		s.devMu.Unlock()
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+// CloseDevice closes every live compatibility-plane connection of deviceID and
+// returns how many were closed. Used by device revocation.
+func (s *Server) CloseDevice(deviceID string) int {
+	s.devMu.Lock()
+	conns := make([]net.Conn, 0, len(s.devConns[deviceID]))
+	for c := range s.devConns[deviceID] {
+		conns = append(conns, c)
+	}
+	delete(s.devConns, deviceID)
+	s.devMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return len(conns)
+}
+
+// compatCoverPage is served to non-Trojan TLS clients (browsers, active
+// probes) so the listener looks like an ordinary website.
+const compatCoverPage = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Welcome</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
+<h1>Welcome</h1>
+<p>This host serves an HTTPS site. Nothing to see here.</p>
+</body>
+</html>
+`

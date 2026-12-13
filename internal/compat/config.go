@@ -65,13 +65,32 @@ const (
 	failureBlock  = 5 * time.Minute
 )
 
+// Identity is the per-device identity resolved from a Trojan credential. An
+// empty DeviceID means the connection used the shared password.
+type Identity struct {
+	DeviceID string
+	// ExpiresAt is the device certificate expiry; zero means no expiry (shared
+	// password or legacy device without a certificate lifetime).
+	ExpiresAt time.Time
+}
+
 // Config configures the compatibility plane.
 type Config struct {
 	// Listen is the TCP listen address, e.g. "0.0.0.0:443" or "127.0.0.1:0".
 	Listen string
-	// Password is the shared Trojan password. Its hex(SHA224()) digest is
-	// the on-the-wire credential; the plaintext is never logged.
+	// Password is the optional shared Trojan password. Its hex(SHA224())
+	// digest is the on-the-wire credential; the plaintext is never logged.
+	// It may be empty when Resolve is set (device-only credentials).
 	Password string
+	// Resolve maps an on-the-wire credential (56-byte lowercase hex digest)
+	// to a device identity. It is consulted before the shared Password, so a
+	// deployment can issue one Trojan password per device (subscription) and
+	// enforce revocation/expiry per connection. nil disables device auth.
+	Resolve func(credential []byte) (Identity, bool)
+	// CoverHTML is served to non-Trojan TLS clients (browsers, active probes)
+	// so the listener looks like a website instead of dropping the connection.
+	// Empty uses the built-in page.
+	CoverHTML []byte
 	// CertPEM and KeyPEM are the server certificate and private key in PEM.
 	// Deployments normally pass state/pki/server.{crt,key}.
 	CertPEM, KeyPEM []byte
@@ -96,8 +115,8 @@ func (c *Config) validate() error {
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("compat: bad Listen address %q: %w", c.Listen, err)
 	}
-	if c.Password == "" {
-		return errors.New("compat: Password required")
+	if c.Password == "" && c.Resolve == nil {
+		return errors.New("compat: Password or Resolve required")
 	}
 	if len(c.CertPEM) == 0 || len(c.KeyPEM) == 0 {
 		return errors.New("compat: CertPEM and KeyPEM required")
@@ -128,10 +147,10 @@ func (c *Config) validate() error {
 
 // tlsConfig builds the server TLS configuration for the configured policy.
 //
-// MinVersion is TLS 1.3. NextProtos is intentionally nil: Trojan has no ALPN
-// identifier of its own and real Trojan servers negotiate no protocol; Go's
-// TLS stack tolerates a client that offers ALPN (mihomo offers h2/http1.1) and
-// simply negotiates none.
+// MinVersion is TLS 1.3. NextProtos advertises http/1.1 so that browsers and
+// active probes complete a normal HTTPS handshake (and then receive the cover
+// site) instead of failing ALPN; Trojan clients ignore ALPN, so the data plane
+// is unaffected.
 //
 // SessionTicketsDisabled is true so every connection performs a fresh
 // key exchange: TLS 1.3 resumption would reuse a PSK and skip the ML-KEM
@@ -142,7 +161,7 @@ func tlsConfig(cert tls.Certificate, pol svccrypto.Policy) *tls.Config {
 		MinVersion:             tls.VersionTLS13,
 		Certificates:           []tls.Certificate{cert},
 		CurvePreferences:       pol.CurvePreferences(),
-		NextProtos:             nil,
+		NextProtos:             []string{"http/1.1"},
 		SessionTicketsDisabled: true,
 	}
 }

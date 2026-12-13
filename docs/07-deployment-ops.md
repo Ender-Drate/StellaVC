@@ -79,7 +79,7 @@ max_streams: 512
 max_connections: 0            # 0 = 不限（>0 时按活跃会话数拒绝新连接）
 metrics_listen: 127.0.0.1:9090  # Prometheus /metrics（仅环回）
 log_level: info
-trojan_enable: false          # 兼容平面默认关闭；依赖 internal/compat
+trojan_enable: false          # 兼容平面默认关闭；启用后设备级口令随订阅下发
 trojan_listen: 0.0.0.0:443
 clash_bridge: ""              # 可选：LAN 上 stellavc-bridge 的 host:port，用于渲染 Clash 节点
 transport: quic              # quic（默认）| h3（可选 HTTP/3 profile，见 docs/15）
@@ -200,7 +200,7 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `log_level` | `info` | `debug`/`info`/`warn`/`error` |
 | `trojan_enable` | `false` | 可选 Trojan 兼容平面（默认关闭） |
 | `trojan_listen` | `0.0.0.0:443` | 兼容平面 TCP 监听 |
-| `trojan_password` | 空 | 兼容平面口令（≥16 字符） |
+| `trojan_password` | 空 | 可选 **legacy 共享口令**（≥16 字符）；新部署留空，仅使用随订阅下发的**设备级** Trojan 口令 |
 
 **启动即失败（fail-closed）** 的条件（`Config.Validate`）：策略非法、监听地址非法、`state_dir` 为空、填充模式/桶值非法、MTU 越界、`rekey_after` 在 (0,1m)、`trojan_enable` 但无机监听/口令过短、`admin_listen` 非环回且未设 `admin_origin`、`transport` 非 quic/h3、`h3_listen`/`fallback_listen` 地址非法、`device_cert_ttl`/`device_renew_window` 越界或窗口大于 TTL、流控窗口/`relay_buffer` 越界、`extra_endpoints` 非 host:port 或超过 16 个、`shaping` 取值超出 0..1000。
 
@@ -365,7 +365,8 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc device
 ```yaml
 trojan_enable: true
 trojan_listen: 0.0.0.0:443       # 需要 TCP 443
-trojan_password: "<至少 16 字符的高熵口令>"
+cover_dir: /var/lib/stellavc/cover   # 可选：浏览器/探测看到的 cover site（与 h3 共用）
+# trojan_password: ""            # 可选 legacy 共享口令；新部署留空，只用设备级口令
 clash_bridge: "192.168.1.10:1080"  # 若另用 stellavc-bridge，可在 Clash 订阅中渲染 socks5 节点
 ```
 
@@ -374,16 +375,18 @@ clash_bridge: "192.168.1.10:1080"  # 若另用 stellavc-bridge，可在 Clash �
 | 项 | 事实 |
 | --- | --- |
 | 协议 | 标准 Trojan（`hex(SHA224(password)) CRLF CMD ATYP ADDR PORT CRLF`），非自研 |
-| 身份 | **共享口令**，无 mTLS、无逐设备身份、无吊销 |
+| 身份 | **设备级口令**（服务端按凭据反查设备，口令随订阅下发）；可选 legacy 共享口令；无 mTLS |
+| 生命周期 | 已吊销/已过期设备：新连接拒绝；**已建立连接在吊销/证书到期时由服务端关闭** |
+| 隐匿 | TLS ALPN `http/1.1`；非 Trojan 的 HTTP 请求返回 cover site（`GET /` 200、未知路径 404、HEAD 正常），不再"连上就断" |
 | TLS | 仅 TLS 1.3；`CurvePreferences` 与服务端 StellaVC 策略一致（required 下只给混合组，客户端不支持则**可见失败**，不静默降级） |
 | 会话恢复 | `SessionTicketsDisabled=true`（避免 PSK 跳过 ML-KEM 封装） |
 | 限制 | 默认空闲 60s、最大并发 1024、鉴权失败限速（10 次/分钟/IP → 封 5 分钟）、UDP 帧 ≤8192B |
-| 日志 | 不记录口令、凭据摘要、请求头 |
-| 风险 | 口令可被在线猜测（有 IP 限速）；口令泄漏即全体可用；**不可替代 StellaVC**（见 08-limitations.md） |
+| 日志 | 不记录口令、凭据摘要、请求头；认证成功的设备连接会记录 device ID |
+| 风险 | 口令随订阅下发（订阅泄漏=该设备可用，可吊销/轮换）；legacy 共享口令不受设备生命周期约束；**不可替代 StellaVC**（见 08-limitations.md） |
 
-运维建议：兼容平面与 StellaVC 主平面**分端口**部署；若仅为 Apple TV 等设备做桥接，优先 `stellavc-bridge + socks5` 节点（保留 StellaVC 的 mTLS）。
+运维建议：兼容平面与 StellaVC 主平面**分端口**部署；若仅为 Apple TV 等设备做桥接，优先 `stellavc-bridge + socks5` 节点（保留 StellaVC 的 mTLS）。`cover_dir` 设为真实站点内容可进一步降低探测可识别性。
 
-> ⚠️ 安全边界：兼容平面是**全局共享口令**，与设备证书/订阅完全无关——**吊销设备不会使它失效**。不需要时保持 `trojan_enable: false`；启用时请限制源 IP、定期轮换口令，并接受"口令泄漏 = 全体可绕过设备级管控"的风险。
+> 残余风险：设备级口令仍弱于 mTLS（无客户端证书、口令可被转发）；如配置了 legacy `trojan_password`，它与设备/订阅无关，吊销设备不会使它失效——新部署请留空。需要彻底关闭兼容平面时设 `trojan_enable: false`。
 
 ### 5.6 可选：h3/MASQUE 传输（`transport: h3`）
 

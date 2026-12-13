@@ -24,7 +24,7 @@
    - **路径二（服务端可选兼容平面）**：服务端额外提供 **Trojan over TLS 1.3** 平面（Nextin 原生支持
      Trojan），服务端**强制只提供混合 TLS 组** `X25519MLKEM768`；客户端不支持则 TLS 握手失败
      （**可见失败，不静默降级**）。该平面用 Trojan 口令认证，弱于 StellaVC 的 mTLS，仅作兼容模式。
-     > ⚠️ 安全边界：兼容平面是**全局共享口令**，与设备证书/订阅无关——`device revoke`、`sub revoke`、`admin disable` 都**不会**使它失效。不需要时请保持 `trojan_enable: false`。详见 [07-deployment-ops.md](./07-deployment-ops.md) §5.5 与 [08-limitations.md](./08-limitations.md) §3.8。
+     > ⚠️ 边界（v1.1.x 起已加固）：兼容平面现在**默认使用设备级 Trojan 口令**——每个设备从服务端派生独立口令并随订阅下发，服务端按凭据反查设备；`device revoke` 会立即拒绝新连接并切断该设备已有的兼容连接，设备证书到期也会断开。全局 `trojan_password` 仅作为可选的手动/legacy 口令保留（可留空只用设备级），仍不受设备生命周期约束。另外，TLS 后的非 Trojan 流量（浏览器/主动探测）会得到 cover site 页面而非直接断连。它仍弱于 StellaVC 的 mTLS（口令在订阅里、无前向身份），只作兼容模式。
 3. 订阅侧统一由 `internal/sub` 渲染 Clash/Mihomo YAML：`proxies` + `proxy-groups`（`PROXY` 手动选择，
    含全部节点 + `DIRECT`）+ `rules`（默认 `MATCH,PROXY`），节点名去重、YAML 安全转义、不写入任何
    服务端管理凭据。

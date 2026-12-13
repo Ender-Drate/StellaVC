@@ -162,7 +162,8 @@ func appendTarget(b []byte, t target) []byte {
 	return binary.BigEndian.AppendUint16(b, t.port)
 }
 
-// readRequest parses a Trojan request header:
+// readRequest parses and authenticates a Trojan request header against a static
+// key:
 //
 //	hex(SHA224(password)) CRLF CMD ATYP ADDR PORT CRLF
 //
@@ -171,13 +172,31 @@ func appendTarget(b []byte, t target) []byte {
 // ErrAuthFailed: the client gets a closed connection either way and the
 // server meters it as an authentication failure.
 func readRequest(br *bufio.Reader, key [keyLength]byte) (byte, target, error) {
-	line, err := readCRLFLine(br, maxGreetingLine)
+	line, err := readAuthLine(br)
 	if err != nil {
 		return 0, target{}, err
 	}
 	if len(line) != keyLength || subtle.ConstantTimeCompare(line, key[:]) != 1 {
 		return 0, target{}, ErrAuthFailed
 	}
+	return readRequestAfterCredential(br)
+}
+
+// KeyForPassword returns the 56-byte on-wire credential for password. It lets
+// callers build a per-device credential resolver without reimplementing the
+// Trojan key derivation.
+func KeyForPassword(password string) [keyLength]byte { return trojanKey(password) }
+
+// readAuthLine reads the credential line without verifying it. Callers that
+// use a dynamic credential resolver (per-device Trojan passwords) verify it
+// themselves, constant-time, before calling readRequestAfterCredential.
+func readAuthLine(br *bufio.Reader) ([]byte, error) {
+	return readCRLFLine(br, maxGreetingLine)
+}
+
+// readRequestAfterCredential parses CMD | ATYP | ADDR | PORT | CRLF once the
+// credential line has already been read and verified.
+func readRequestAfterCredential(br *bufio.Reader) (byte, target, error) {
 	cmd, err := br.ReadByte()
 	if err != nil {
 		return 0, target{}, err

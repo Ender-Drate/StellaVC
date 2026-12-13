@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -87,7 +88,7 @@ func cmdInit(args []string) error {
 	subListen := fs.String("subscription-listen", "127.0.0.1:8082", "subscription HTTP listen address")
 	trojan := fs.Bool("trojan-enable", false, "enable the Trojan/TLS1.3 compatibility plane")
 	trojanListen := fs.String("trojan-listen", "0.0.0.0:443", "compatibility plane listen address")
-	trojanPassword := fs.String("trojan-password", "", "compatibility plane shared password (>=16 chars)")
+	trojanPassword := fs.String("trojan-password", "", "optional legacy shared Trojan password (>=16 chars); per-device passwords are issued via subscriptions")
 	force := fs.Bool("force", false, "overwrite existing state")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -271,9 +272,32 @@ func cmdServe(args []string) error {
 			return err
 		}
 		pol, _ := cfg.PolicyValue()
+		// Per-device credentials: each device's subscription carries its own
+		// Trojan password, resolved here against the live device list so
+		// revoked/expired devices are refused and live connections can be cut.
+		resolve := func(credential []byte) (compat.Identity, bool) {
+			devices, err := srv.Store().ListDevices()
+			if err != nil {
+				logger.Warn("compat: list devices for credential resolution failed", "err", err)
+				return compat.Identity{}, false
+			}
+			now := time.Now()
+			for _, d := range devices {
+				if d.Revoked() || d.Expired(now) {
+					continue
+				}
+				key := compat.KeyForPassword(srv.TrojanPasswordForDevice(d))
+				if subtle.ConstantTimeCompare(credential, key[:]) == 1 {
+					return compat.Identity{DeviceID: d.ID, ExpiresAt: d.ExpiresAt}, true
+				}
+			}
+			return compat.Identity{}, false
+		}
 		cs, err := compat.New(compat.Config{
 			Listen:      cfg.TrojanListen,
 			Password:    cfg.TrojanPassword,
+			Resolve:     resolve,
+			CoverHTML:   srv.CoverSiteHTML(),
 			CertPEM:     cert.CertPEM,
 			KeyPEM:      cert.KeyPEM,
 			Policy:      pol,
@@ -284,10 +308,11 @@ func cmdServe(args []string) error {
 		if err != nil {
 			return err
 		}
+		srv.SetCompatCloser(cs.CloseDevice)
 		if err := cs.Start(); err != nil {
 			return fmt.Errorf("compat listen: %w", err)
 		}
-		logger.Info("Nextin compatibility plane (trojan/tls1.3) listening", "addr", cs.Addr(), "policy", pol.String())
+		logger.Info("Nextin compatibility plane (trojan/tls1.3) listening", "addr", cs.Addr(), "policy", pol.String(), "device_auth", true)
 		defer cs.Close()
 	}
 
