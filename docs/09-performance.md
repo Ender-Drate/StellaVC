@@ -96,3 +96,36 @@ NVP_NETEM=1 go test ./test/perf -run TestNetemMatrix -v
 - 这是**仿真**，不是真实 ISP：时延由用户态代理逐包注入，不含运营商排队、抖动、突发丢包；数字用于相对比较与容量规划，不用于对外承诺。
 - 同环境真实外网参考（**非 StellaVC**）：经本机 Clash Verge 代理访问 `speed.cloudflare.com`，RTT 0.32–0.74 s、下载约 3 MB/s，可视为当前出网链路的量级参考。
 - 真实 `api.builddream.top:8443/udp` 未测：该端口按运营方要求未对外开放；需要真实网络列时再补。
+## 6. 流控与缓冲调优（P1b，2026-12-13）
+
+依据 §5：100 ms RTT 下单流仅 ~7.6 MB/s，5%/方向丢包下塌陷。P1b 把流控窗口与 relay 缓冲做成配置项并做 A/B 对比。
+
+新增配置（默认值 = 调优前的行为，**不改变既有部署**）：
+
+| 配置 | 默认 | 位置 |
+| --- | --- | --- |
+| `initial_stream_window` | 512 KiB | 服务端 `config.yaml` / 客户端 profile |
+| `max_stream_window` | 8 MiB | 同上 |
+| `initial_connection_window` | 2 MiB | 同上 |
+| `max_connection_window` | 32 MiB | 同上 |
+| `relay_buffer` | 32 KiB | 服务端 |
+
+A/B 条件：仿真 20/100 ms RTT、无丢包、MTU 1280；上传 32/16 MiB、下载同样大小；**上传与下载使用独立连接**（避免上传后的流控/缓冲状态污染下载测量）。`tuned` = 4/32/16/128 MiB + relay 128 KiB；`windows-only` = 只调窗口；`relay-only` = 只把 relay 调到 128 KiB。
+
+| 配置 | RTT | 上传 (MB/s) | 下载 (MB/s) |
+| --- | --- | --- | --- |
+| baseline | 20 ms | 60.7 | 62.5 |
+| tuned | 20 ms | 66.9 | 64.9 |
+| windows-only | 20 ms | 67.1 | 61.6 |
+| relay-only | 20 ms | 61.8 | 60.5 |
+| baseline | 100 ms | 7.59 | 7.60 |
+| tuned | 100 ms | 8.30 | 8.28 |
+| windows-only | 100 ms | 8.30 | 7.97 |
+| relay-only | 100 ms | 7.97 | 7.96 |
+
+结论：
+
+- **流控窗口是唯一有效项**：20 ms +10%、100 ms +9%（上传），下载相近；收益来自初始窗口更快爬升，而不是上限不够（8 MiB 上限在 100 ms×1 Gbps 的 BDP≈12.5 MB 下确实偏小）。
+- **relay 缓冲 32→128 KiB 无收益**（两 RTT 均与 baseline 持平），保持 32 KiB 默认，避免每流内存翻倍。
+- 默认值暂不改变：收益 ~10% 且需要更多真实网络样本；高 BDP 链路（>100 ms 或多跳）建议在配置里显式启用 `tuned` 值。
+- 未测/未改：内核 UDP 收发缓冲（Windows 无法可靠设置，需 Linux 主机验证）、丢包场景下的窗口调优、拥塞控制（quic-go 0.66 未暴露 CC 选择，仅 Reno/CUBIC 内部实现）。

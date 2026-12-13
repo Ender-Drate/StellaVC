@@ -68,6 +68,20 @@ type Session struct {
 }
 
 // New builds a client from a profile.
+const (
+	defaultInitialStreamWindow uint64 = 512 << 10
+	defaultMaxStreamWindow     uint64 = 8 << 20
+	defaultInitialConnWindow   uint64 = 2 << 20
+	defaultMaxConnWindow       uint64 = 32 << 20
+)
+
+func orDefault(v, def uint64) uint64 {
+	if v == 0 {
+		return def
+	}
+	return v
+}
+
 func New(prof *Profile, logger *slog.Logger) (*Client, error) {
 	if err := prof.Validate(); err != nil {
 		return nil, err
@@ -109,10 +123,10 @@ func New(prof *Profile, logger *slog.Logger) (*Client, error) {
 			HandshakeIdleTimeout:           10 * time.Second,
 			KeepAlivePeriod:                20 * time.Second,
 			MaxIncomingStreams:             16,
-			InitialStreamReceiveWindow:     512 * 1024,
-			MaxStreamReceiveWindow:         8 * 1024 * 1024,
-			InitialConnectionReceiveWindow: 2 * 1024 * 1024,
-			MaxConnectionReceiveWindow:     32 * 1024 * 1024,
+			InitialStreamReceiveWindow:     orDefault(prof.InitialStreamWindow, defaultInitialStreamWindow),
+			MaxStreamReceiveWindow:         orDefault(prof.MaxStreamWindow, defaultMaxStreamWindow),
+			InitialConnectionReceiveWindow: orDefault(prof.InitialConnWindow, defaultInitialConnWindow),
+			MaxConnectionReceiveWindow:     orDefault(prof.MaxConnWindow, defaultMaxConnWindow),
 			EnableDatagrams:                prof.UDP,
 			InitialPacketSize:              uint16(prof.MTU),
 			Allow0RTT:                      false,

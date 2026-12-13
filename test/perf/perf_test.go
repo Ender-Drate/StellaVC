@@ -64,6 +64,13 @@ func newPerfEnv(tb testing.TB, policy string, mtu int) *perfEnv {
 // which allows routing the QUIC connection through an impairment proxy.
 func newPerfEnvDial(tb testing.TB, policy string, mtu int, dial string) *perfEnv {
 	tb.Helper()
+	return newPerfEnvTuned(tb, policy, mtu, dial, nil)
+}
+
+// newPerfEnvTuned is newPerfEnvDial with a hook to mutate the server config
+// (used for A/B tests of flow-control and buffer settings).
+func newPerfEnvTuned(tb testing.TB, policy string, mtu int, dial string, tune func(*server.Config)) *perfEnv {
+	tb.Helper()
 	dir := tb.TempDir()
 	cfg := server.DefaultConfig()
 	cfg.StateDir = dir
@@ -74,6 +81,9 @@ func newPerfEnvDial(tb testing.TB, policy string, mtu int, dial string) *perfEnv
 	cfg.RekeyAfter = 0
 	cfg.MTU = mtu
 	cfg.UDP = true
+	if tune != nil {
+		tune(cfg)
+	}
 	if err := server.Initialise(cfg, server.InitOptions{}); err != nil {
 		tb.Fatal(err)
 	}

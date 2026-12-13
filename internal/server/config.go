@@ -85,6 +85,15 @@ type Config struct {
 	UDP bool `yaml:"udp"`
 	// MTU is the initial QUIC packet size (IPv4 path), 1200..1452.
 	MTU int `yaml:"mtu"`
+	// InitialStreamWindow, MaxStreamWindow, InitialConnWindow and MaxConnWindow
+	// configure QUIC flow control in bytes. Zero keeps the built-in defaults
+	// (512 KiB / 8 MiB / 2 MiB / 32 MiB). Raise them on high-BDP paths.
+	InitialStreamWindow uint64 `yaml:"initial_stream_window"`
+	MaxStreamWindow     uint64 `yaml:"max_stream_window"`
+	InitialConnWindow   uint64 `yaml:"initial_connection_window"`
+	MaxConnWindow       uint64 `yaml:"max_connection_window"`
+	// RelayBuffer is the per-stream relay copy buffer in bytes (default 32 KiB).
+	RelayBuffer int `yaml:"relay_buffer"`
 	// MaxStreams bounds concurrent proxied streams per connection.
 	MaxStreams int64 `yaml:"max_streams"`
 	// MaxConnections bounds concurrent QUIC connections (0 = unlimited).
@@ -105,6 +114,14 @@ type Config struct {
 
 // DefaultConfig returns the opinionated defaults: hybrid preferred, loopback
 // admin, no padding, 1280-byte QUIC packets for IPv6 safety.
+const (
+	defaultInitialStreamWindow uint64 = 512 << 10
+	defaultMaxStreamWindow     uint64 = 8 << 20
+	defaultInitialConnWindow   uint64 = 2 << 20
+	defaultMaxConnWindow       uint64 = 32 << 20
+	defaultRelayBuffer                = 32 << 10
+)
+
 func DefaultConfig() *Config {
 	return &Config{
 		Listen:              "0.0.0.0:8443",
@@ -125,6 +142,11 @@ func DefaultConfig() *Config {
 		MaxStreams:          512,
 		LogLevel:            "info",
 		TrojanListen:        "0.0.0.0:443",
+		InitialStreamWindow: defaultInitialStreamWindow,
+		MaxStreamWindow:     defaultMaxStreamWindow,
+		InitialConnWindow:   defaultInitialConnWindow,
+		MaxConnWindow:       defaultMaxConnWindow,
+		RelayBuffer:         defaultRelayBuffer,
 	}
 }
 
@@ -187,6 +209,37 @@ func (c *Config) Validate() error {
 	}
 	if c.MTU < 1200 || c.MTU > 1452 {
 		return fmt.Errorf("server: mtu must be 1200..1452")
+	}
+	// QUIC flow control and relay buffer: zero means "use the default".
+	if c.InitialStreamWindow == 0 {
+		c.InitialStreamWindow = defaultInitialStreamWindow
+	}
+	if c.MaxStreamWindow == 0 {
+		c.MaxStreamWindow = defaultMaxStreamWindow
+	}
+	if c.InitialConnWindow == 0 {
+		c.InitialConnWindow = defaultInitialConnWindow
+	}
+	if c.MaxConnWindow == 0 {
+		c.MaxConnWindow = defaultMaxConnWindow
+	}
+	if c.RelayBuffer == 0 {
+		c.RelayBuffer = defaultRelayBuffer
+	}
+	if c.InitialStreamWindow > c.MaxStreamWindow {
+		return fmt.Errorf("server: initial_stream_window must not exceed max_stream_window")
+	}
+	if c.InitialConnWindow > c.MaxConnWindow {
+		return fmt.Errorf("server: initial_connection_window must not exceed max_connection_window")
+	}
+	if c.MaxStreamWindow < 16<<10 || c.MaxStreamWindow > 1<<30 {
+		return fmt.Errorf("server: max_stream_window must be 16 KiB..1 GiB")
+	}
+	if c.MaxConnWindow > 4<<30 {
+		return fmt.Errorf("server: max_connection_window must not exceed 4 GiB")
+	}
+	if c.RelayBuffer < 16<<10 || c.RelayBuffer > 1<<20 {
+		return fmt.Errorf("server: relay_buffer must be 16 KiB..1 MiB")
 	}
 	if c.MaxStreams <= 0 {
 		c.MaxStreams = 512

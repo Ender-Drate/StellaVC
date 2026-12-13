@@ -16,15 +16,9 @@ import (
 	"stellavc/internal/wire"
 )
 
-const relayBufSize = 32 * 1024
-
-var relayBufPool = sync.Pool{New: func() any {
-	b := make([]byte, relayBufSize)
-	return &b
-}}
-
-func getBuf() *[]byte  { return relayBufPool.Get().(*[]byte) }
-func putBuf(b *[]byte) { relayBufPool.Put(b) }
+// getBuf returns a relay copy buffer sized by cfg.RelayBuffer.
+func (s *Server) getBuf() *[]byte  { return s.relayPool.Get().(*[]byte) }
+func (s *Server) putBuf(b *[]byte) { s.relayPool.Put(b) }
 
 // handleStream serves one proxied connection carried by a QUIC stream.
 func (s *Server) handleStream(ctx context.Context, sess *Session, stream *quic.Stream) {
@@ -103,8 +97,8 @@ func (s *Server) proxyTCP(ctx context.Context, sess *Session, stream *quic.Strea
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		buf := getBuf()
-		defer putBuf(buf)
+		buf := s.getBuf()
+		defer s.putBuf(buf)
 		n, err := io.CopyBuffer(conn, br, *buf)
 		sess.BytesIn.Add(uint64(n))
 		s.metrics.BytesIn.Add(uint64(n))
@@ -118,8 +112,8 @@ func (s *Server) proxyTCP(ctx context.Context, sess *Session, stream *quic.Strea
 	}()
 	go func() {
 		defer wg.Done()
-		buf := getBuf()
-		defer putBuf(buf)
+		buf := s.getBuf()
+		defer s.putBuf(buf)
 		n, err := io.CopyBuffer(stream, conn, *buf)
 		sess.BytesOut.Add(uint64(n))
 		s.metrics.BytesOut.Add(uint64(n))
