@@ -216,3 +216,8 @@ IPv6：QUIC 层支持，但默认监听 `0.0.0.0:8443` 只绑 IPv4；IPv6-only�
 - 回退仅承载 TCP；SOCKS5 UDP ASSOCIATE 在回退模式下会明确失败；
 - `cover_dir` 由运维提供真实站点内容；不要放与产品相关的文件；
 - 未做 QUIC/ClientHello 指纹逐项对齐（uTLS/uquic 方案未引入）。
+## 填充与 SNI 缓解（v1.1+）
+
+- **定长填充（`padding.mode: full`）已实现**：握手固定 1024B，每个 UDP 数据报固定 1200B；TCP/QUIC 流内字节仍随业务变化，只降低包长分析价值。默认 off；小包开销显著（64B 载荷约 18×）。
+- **IP 直连免 SNI 已支持**：profile 的 `server_name` 为 IP 时 Go TLS 不发送 SNI，证书由 CA + SPKI pin 校验；证书需含该 IP 的 SAN（`stellavc-server init --extra-sans <IP>`）。ECH 未实现，且服务端 IP 本身仍可见（单服务器代理固有）。
+- 仅"域名 + 默认填充"的部署仍会暴露 SNI 与可变包长；这两项是缓解而非消除。

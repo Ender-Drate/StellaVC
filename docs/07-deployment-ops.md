@@ -71,7 +71,7 @@ rekey_after: 1h
 idle_timeout: 60s
 handshake_timeout: 10s
 padding:
-  mode: handshake             # off | handshake | buckets
+  mode: handshake             # off | handshake | buckets | full（full=握手+UDP 定长）
   bucket: 1280
 udp: true
 mtu: 1280                     # 1200..1452
@@ -171,8 +171,8 @@ sudo -u stellavc /usr/local/bin/stellavcctl --state-dir /var/lib/stellavc admin 
 | `rekey_after` | `1h` | 密钥轮换周期；`0` 禁用；`>=1m` |
 | `idle_timeout` | `60s` | QUIC 空闲超时 |
 | `handshake_timeout` | `10s` | TLS + 控制握手超时 |
-| `padding.mode` | `off` | `off`/`handshake`/`buckets` |
-| `padding.bucket` | `1280` | buckets 目标（服务端校验 256..1400；会话内实际 256..1200） |
+| `padding.mode` | `off` | `off`/`handshake`/`buckets`/`full`；`full` = 握手固定 1024B + 每个 UDP 数据报固定 1200B（小包开销大） |
+| `padding.bucket` | `1280` | buckets 目标（服务端校验 256..1400；会话内实际 256..1200）；`full` 忽略并固定为 1200 |
 | `udp` | `true` | 启用 QUIC DATAGRAM UDP 代理 |
 | `mtu` | `1280` | 初始 QUIC 包大小（1200..1452） |
 | `max_streams` | `512` | 每连接并发流上限 |
@@ -398,6 +398,20 @@ fallback_public_addr: https://vpn.example.com:8445
 - **同端口 cover（默认开）**：即使 `transport: quic`，默认 QUIC 端口也会按 ALPN 分发——h3 探测得到 cover site，`stellavc/1` 客户端仍走 mTLS；`h3_on_quic: true` 时才允许在该端口直接用 h3 隧道。
 - 认证：TLS 内能力令牌（`X-Device-Id` + `Authorization: Bearer`），**强度低于 mTLS**；设备吊销/到期同样强制生效（见 14 §10）。
 - 限制：回退仅 TCP、切换约 3 秒；CONNECT-UDP 未实现 RFC 9298 capsule context；不支持半关闭；未做 uTLS/QUIC transport parameters 逐项对齐；不承诺不可识别。
+
+### 5.7 免 SNI（IP 直连）与定长填充
+
+**IP 直连免 SNI**：客户端按 IP（而不是域名）连接服务端时，Go TLS 不发送 SNI 扩展；证书需包含该 IP 的 SAN，且仍由 CA + SPKI pin 校验。
+
+```bash
+# 初始化时把公网 IP 写入证书 SAN（可逗号分隔多个）
+stellavc-server init ... --extra-sans "203.0.113.7"
+# 或事后在 config.yaml 的 extra_sans 中加入并重签服务端证书（换证书会换 pin）
+```
+
+客户端 profile 中把 `server` 设为 `<公网IP>:8443`、`server_name` 设为同一 IP 即可；注意这会让服务端 IP 更直接地暴露在连接目标上（见 02 §3.3）。
+
+**定长填充**（`padding.mode: full`）：握手固定 1024B，所有 UDP 数据报固定 1200B；代价是小包开销显著（64B 载荷 → 1200B 线上数据报，约 18×）。TCP/QUIC 流内字节仍随业务变化，只降低包长分析价值，不消除。
 
 ## 6. 备份与恢复
 

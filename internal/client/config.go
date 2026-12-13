@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"stellavc/internal/svccrypto"
+	"stellavc/internal/wire"
 )
 
 // PaddingConfig mirrors the server-side traffic shaping options.
@@ -123,15 +124,27 @@ func (p *Profile) Validate() error {
 	default:
 		return fmt.Errorf("client: transport must be quic or h3")
 	}
-	switch strings.ToLower(p.Padding.Mode) {
+	switch strings.ToLower(strings.TrimSpace(p.Padding.Mode)) {
 	case "", "off":
 		p.Padding.Mode = "off"
-	case "handshake", "buckets":
+	case "handshake":
+		p.Padding.Mode = "handshake"
+	case "buckets":
+		p.Padding.Mode = "buckets"
+		if p.Padding.Bucket < 256 || p.Padding.Bucket > 1400 {
+			return fmt.Errorf("client: padding.bucket must be 256..1400")
+		}
+	case "full":
+		// Full mode pads the handshake to a fixed size and every UDP datagram
+		// to the protocol maximum, bounded by the MTU.
+		p.Padding.Mode = "full"
+		bucket := p.MTU
+		if bucket > wire.MaxDatagramPayload {
+			bucket = wire.MaxDatagramPayload
+		}
+		p.Padding.Bucket = bucket
 	default:
-		return fmt.Errorf("client: padding.mode must be off, handshake or buckets")
-	}
-	if p.Padding.Mode == "buckets" && (p.Padding.Bucket < 256 || p.Padding.Bucket > 1400) {
-		return fmt.Errorf("client: padding.bucket must be 256..1400")
+		return fmt.Errorf("client: padding.mode must be off, handshake, buckets or full")
 	}
 	if _, err := p.PolicyValue(); err != nil {
 		return err

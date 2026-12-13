@@ -229,9 +229,9 @@ func (c *Config) Validate() error {
 	switch strings.ToLower(c.Padding.Mode) {
 	case "", "off":
 		c.Padding.Mode = "off"
-	case "handshake", "buckets":
+	case "handshake", "buckets", "full":
 	default:
-		return fmt.Errorf("server: padding.mode must be off, handshake or buckets")
+		return fmt.Errorf("server: padding.mode must be off, handshake, buckets or full")
 	}
 	if c.Padding.Mode == "buckets" {
 		if c.Padding.Bucket < 256 || c.Padding.Bucket > 1400 {

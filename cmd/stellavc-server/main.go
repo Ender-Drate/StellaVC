@@ -63,7 +63,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `stellavc-server - StellaVC/1 server
 
 Usage:
-  stellavc-server init  [--state-dir DIR] [--listen ADDR] [--server-name NAME] [--policy MODE] [--force]
+  stellavc-server init  [--state-dir DIR] [--listen ADDR] [--server-name NAME] [--extra-sans LIST] [--policy MODE] [--force]
   stellavc-server serve [--config FILE]
   stellavc-server pin   [--state-dir DIR]
   stellavc-server version
@@ -77,6 +77,7 @@ func cmdInit(args []string) error {
 	stateDir := fs.String("state-dir", "state", "state directory")
 	listen := fs.String("listen", "0.0.0.0:8443", "QUIC listen address")
 	serverName := fs.String("server-name", "localhost", "public server name (TLS SAN)")
+	extraSans := fs.String("extra-sans", "", "comma-separated extra DNS names or IPs for the server certificate")
 	policy := fs.String("policy", "hybrid-required", "key exchange policy")
 	subBase := fs.String("subscription-base-url", "", "public base URL for subscription links")
 	publicAddr := fs.String("public-addr", "", "host:port advertised to clients")
@@ -95,6 +96,11 @@ func cmdInit(args []string) error {
 	cfg.StateDir = *stateDir
 	cfg.Listen = *listen
 	cfg.ServerName = *serverName
+	for _, s := range strings.Split(*extraSans, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			cfg.ExtraSANs = append(cfg.ExtraSANs, s)
+		}
+	}
 	cfg.Policy = *policy
 	cfg.SubscriptionBaseURL = *subBase
 	cfg.PublicAddr = *publicAddr
