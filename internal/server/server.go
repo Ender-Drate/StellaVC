@@ -79,6 +79,9 @@ type Server struct {
 	fbAddr    string
 	fbLimiter *subLimiter
 
+	h3Mu      sync.Mutex
+	h3Tunnels map[string]map[*h3Tunnel]struct{}
+
 	mu       sync.RWMutex
 	sessions map[[16]byte]*Session
 	byDevice map[string]map[[16]byte]struct{}
@@ -254,6 +257,7 @@ func (s *Server) Serve(ctx context.Context) error {
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		s.closeAllH3Tunnels()
 		s.mu.Lock()
 		for _, sess := range s.sessions {
 			sess.Close(wire.AppErrShutdown, "server shutdown")
@@ -401,6 +405,16 @@ func (s *Server) handleConn(parent context.Context, conn *quic.Conn) {
 	}
 	s.register(sess)
 	defer s.unregister(sess)
+	// Close the session when the device certificate expires, even if the
+	// client keeps the connection alive.
+	if until := time.Until(dev.ExpiresAt); until > 0 {
+		timer := time.AfterFunc(until, func() {
+			s.log.Info("closing session: device certificate expired",
+				"device", deviceID, "session", hex.EncodeToString(sess.ID[:]))
+			sess.Close(wire.AppErrAuth, "certificate expired")
+		})
+		defer timer.Stop()
+	}
 	s.log.Info("session established",
 		"device", deviceID, "session", hex.EncodeToString(sess.ID[:]),
 		"group", cs.TLS.CurveID.String(), "hybrid", hybrid, "remote", conn.RemoteAddr().String())
@@ -477,7 +491,7 @@ func (s *Server) RevokeSessionsForDevice(deviceID string) int {
 			sess.Close(wire.AppErrSessionRevoked, "session revoked")
 		}
 	}
-	return len(ids)
+	return len(ids) + s.closeH3Tunnels(deviceID)
 }
 
 // RevokeSessionsForUser closes every live session belonging to a user.

@@ -146,6 +146,9 @@ func (s *Server) h3Authorize(r *http.Request) (*store.Device, error) {
 	if dev.Revoked() {
 		return nil, fmt.Errorf("device revoked")
 	}
+	if dev.Expired(time.Now()) {
+		return nil, fmt.Errorf("device certificate expired")
+	}
 	want := s.st.Capability("h3", dev.ID, dev.Serial)
 	if subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 {
 		return nil, fmt.Errorf("bad capability")
@@ -182,6 +185,8 @@ func (s *Server) h3ProxyTCP(w http.ResponseWriter, r *http.Request, dev *store.D
 	flusher.Flush()
 	hs := streamer.HTTPStream()
 	defer hs.Close()
+	tunnel := s.registerH3Tunnel(dev.ID, dev.ExpiresAt, func() { _ = hs.Close() })
+	defer s.unregisterH3Tunnel(dev.ID, tunnel)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -225,6 +230,8 @@ func (s *Server) h3ProxyUDP(w http.ResponseWriter, r *http.Request, dev *store.D
 	flusher.Flush()
 	hs := streamer.HTTPStream()
 	defer hs.Close()
+	tunnel := s.registerH3Tunnel(dev.ID, dev.ExpiresAt, func() { _ = hs.Close() })
+	defer s.unregisterH3Tunnel(dev.ID, tunnel)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
@@ -250,6 +257,87 @@ func (s *Server) h3ProxyUDP(w http.ResponseWriter, r *http.Request, dev *store.D
 		}
 		if _, err := upstream.Write(d); err != nil {
 			return
+		}
+	}
+}
+
+// h3Tunnel is an active h3 CONNECT / CONNECT-UDP or fallback CONNECT tunnel.
+// Tunnels are tracked so they can be closed when the device is revoked or its
+// certificate expires.
+type h3Tunnel struct {
+	once    sync.Once
+	closeFn func()
+	timer   *time.Timer
+}
+
+// Close closes the tunnel exactly once and stops its expiry timer.
+func (t *h3Tunnel) Close() {
+	t.once.Do(func() {
+		if t.timer != nil {
+			t.timer.Stop()
+		}
+		t.closeFn()
+	})
+}
+
+// registerH3Tunnel tracks a tunnel and schedules closure at the certificate
+// expiry time.
+func (s *Server) registerH3Tunnel(deviceID string, expiresAt time.Time, closeFn func()) *h3Tunnel {
+	t := &h3Tunnel{closeFn: closeFn}
+	if until := time.Until(expiresAt); until > 0 {
+		t.timer = time.AfterFunc(until, func() {
+			s.log.Info("closing h3 tunnel: device certificate expired", "device", deviceID)
+			t.Close()
+		})
+	} else {
+		t.Close()
+	}
+	s.h3Mu.Lock()
+	if s.h3Tunnels == nil {
+		s.h3Tunnels = make(map[string]map[*h3Tunnel]struct{})
+	}
+	if s.h3Tunnels[deviceID] == nil {
+		s.h3Tunnels[deviceID] = make(map[*h3Tunnel]struct{})
+	}
+	s.h3Tunnels[deviceID][t] = struct{}{}
+	s.h3Mu.Unlock()
+	return t
+}
+
+func (s *Server) unregisterH3Tunnel(deviceID string, t *h3Tunnel) {
+	s.h3Mu.Lock()
+	if m := s.h3Tunnels[deviceID]; m != nil {
+		delete(m, t)
+		if len(m) == 0 {
+			delete(s.h3Tunnels, deviceID)
+		}
+	}
+	s.h3Mu.Unlock()
+}
+
+// closeH3Tunnels closes every tracked tunnel of a device and returns the count.
+func (s *Server) closeH3Tunnels(deviceID string) int {
+	s.h3Mu.Lock()
+	var tunnels []*h3Tunnel
+	for t := range s.h3Tunnels[deviceID] {
+		tunnels = append(tunnels, t)
+	}
+	delete(s.h3Tunnels, deviceID)
+	s.h3Mu.Unlock()
+	for _, t := range tunnels {
+		t.Close()
+	}
+	return len(tunnels)
+}
+
+func (s *Server) closeAllH3Tunnels() {
+	s.h3Mu.Lock()
+	all := s.h3Tunnels
+	s.h3Tunnels = nil
+	s.h3Mu.Unlock()
+	for _, tunnels := range all {
+		for t := range tunnels {
+			t.Close()
 		}
 	}
 }

@@ -104,3 +104,24 @@ go test ./internal/store  -run TestRenewDeviceCert -v
 - 续期后强制断开旧会话；
 - 面向客户端的 CRL/OCSP；
 - ML-DSA 身份配置开关（P2a 已提供底层 API，未接配置/CLI）。
+
+## 10. 吊销与到期的在线强制执行（v1.1.x 起）
+
+两条数据传输通道都按"设备证书"执行访问控制，行为如下：
+
+| 场景 | 默认 QUIC + mTLS | h3 / HTTPS CONNECT 回退 |
+| --- | --- | --- |
+| 新连接：证书已吊销 | 握手期拒绝（`authenticate` 查 DB） | 每次 `CONNECT` 认证拒绝（401） |
+| 新连接：证书已过期 | 握手期拒绝（`dev.Expired`） | 每次 `CONNECT` 认证拒绝（401） |
+| 已建立的连接：设备被吊销 | `RevokeSessionsForDevice` 关闭会话 | 已登记的隧道被关闭（新隧道 401） |
+| 已建立的连接：证书到期 | 会话建立时按 `dev.ExpiresAt` 设定时器，到期关闭 | 隧道登记时按 `dev.ExpiresAt` 设定时器，到期关闭 |
+| 证书仍在有效期 | 正常握手/转发 | 正常握手/转发 |
+| 订阅已过期 | 不检查（设备证书即授权） | 拒绝（h3 额外要求存在有效订阅） |
+
+实现要点：
+
+- QUIC：`handleConn` 在 `authenticate` 已校验吊销/过期的基础上，注册会话后按 `dev.ExpiresAt` 启动定时器，到期 `Close(AppErrAuth)`；
+- h3/回退：`h3Authorize` 增加 `dev.Expired(now)` 检查；服务端维护每个设备的隧道登记表（`registerH3Tunnel`），吊销时由 `RevokeSessionsForDevice` 一并关闭，到期由定时器关闭；
+- 所有关闭均为服务端主动断开，不影响其他设备。
+
+回归测试：`TestH3ExpiredDeviceRejected`、`TestH3TunnelClosedOnRevoke`、`TestH3TunnelClosedOnExpiry`、`TestFallbackExpiredRejected`、`TestFallbackTunnelClosedOnRevoke`、`TestDeviceExpiryRejectsQUIC`。

@@ -111,6 +111,8 @@ func (s *Server) fallbackConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	tunnel := s.registerH3Tunnel(dev.ID, dev.ExpiresAt, func() { _ = conn.Close() })
+	defer s.unregisterH3Tunnel(dev.ID, tunnel)
 	s.log.Debug("h3 fallback connect", "device", dev.ID, "target", target)
 	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
