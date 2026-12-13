@@ -1,0 +1,132 @@
+# 15 · h3/MASQUE 可选传输 profile 设计（P3）
+
+> 时间：2026-12-13
+> 状态：**设计稿，不包含实现**。默认传输（QUIC + mTLS + StellaVC 控制帧）保持不变。
+> 结论先行：推荐做**可选的 HTTP/3（MASQUE）传输 profile**：ALPN 为 `h3`、UDP/443、同源提供 cover site、TCP 走 HTTP/3 CONNECT、UDP 走 CONNECT-UDP + capsules/datagrams；设备认证从 mTLS 换成 TLS 内的短生命周期能力令牌（与 P2b 续期句柄同源派生）。**明确接受**认证强度低于默认 mTLS，且不承诺绝对不可识别。
+
+---
+
+## 1. 目标与非目标
+
+**目标**：让被动 DPI 看到的是"访问一个普通 HTTP/3 站点"；主动探测得到与普通 Web 服务一致的行为；实现可开关、可回退、可量化。
+
+**非目标**：
+
+- 不隐藏"使用 VPN"与服务端 IP；不抵抗定向主动探测/流量关联；
+- 不引入自研混淆/加密；不做域前置、证书伪造；
+- 不改变管理面（Passkey/TOTP/CSRF）与默认传输的安全属性。
+
+## 2. 威胁模型增量
+
+| 对手 | 能做什么 | 本 profile 的影响 |
+| --- | --- | --- |
+| 被动 DPI | 按 ALPN/端口/握手特征分类封锁 | 从 `stellavc/1` + 非 443 端口 + 客户端证书，变成 `h3` + 443/udp + 无客户端证书 |
+| 主动探测器 | 主动连接服务端观察响应 | 返回 cover site 的 200/404/401，与普通站点一致 |
+| 流量分析 | 体积/时序/连接模式 | 仍可推断"在用代理"；padding/整形只能缓解 |
+| 服务端/托管商 | 看到真实目的地 | 不因传输层改变 |
+
+## 3. 现状为什么会被识别
+
+1. ALPN `stellavc/1`（ClientHello 明文可见）；
+2. 服务端要求**客户端证书**（普通网站不会）；
+3. 握手后是自定义帧，不是 HTTP/3 帧；
+4. QUIC transport parameters 与主流浏览器/服务端不同；
+5. 端口 8443/8444 而非 443；无 cover site；
+6. 混合握手 ClientHello 明显偏大（ML-KEM 公钥）。
+
+## 4. 路线对比
+
+| 路线 | 做法 | 伪装强度 | 主要代价 |
+| --- | --- | --- | --- |
+| **A. MASQUE/HTTP-3（推荐）** | 真跑 h3：CONNECT（TCP）+ CONNECT-UDP（RFC 9298）+ capsules/datagrams | 高：DPI 看到的就是 h3 | 需要实现 h3 服务端代理语义；认证模型需改造 |
+| B. WebTransport | h3 上的 WebTransport 会话承载流/数据报 | 中高，但 WebTransport 流量罕见、TP 指纹特殊 | 仍需 h3 基础设施；浏览器语义不贴合代理 |
+| C. 仅改 ALPN/去 mTLS | 不实现 h3 帧，只伪装外层 | 低：主动探测/协议解析可识破 | 收益小，不建议 |
+
+**选择 A**：标准协议、语义完整、有现成 building blocks（quic-go 的 capsule/datagram，Go 标准库的 h2 CONNECT 回退）。
+
+## 5. 推荐架构
+
+```
+客户端 ── QUIC/UDP 443 (ALPN h3) ──▶ h3 服务端（同一进程，可选监听）
+  GET /                → 200 cover site（静态页）
+  GET /api/...         → 404/401（普通 Web 行为）
+  CONNECT host:port    → TCP 双工隧道（HTTP/3 CONNECT）
+  CONNECT-UDP ?target= → UDP 关联（RFC 9298 + capsules + H3 datagrams）
+  认证：Authorization: Bearer <设备能力令牌>（TLS 内，短生命周期）
+```
+
+要点：
+
+1. **认证**：不使用客户端证书（最强指纹之一），改为 TLS 内 bearer 令牌。令牌由 master key 派生（与 P2b `renew_handle` 同一机制，scope 不同），绑定 `deviceID + serial`，随证书续期自动轮换；服务端校验设备未吊销 + 订阅有效 + 限速。
+2. **服务端身份**：客户端仍验证服务端证书（系统 CA 或 SPKI pin）；管理面证书/密钥体系不变。
+3. **cover site**：同源提供真实静态站点；未认证探测得到 404/401；`/api/v1/sub` 等端点继续由现有 HTTPS 反代提供。
+4. **端口**：UDP/443（nginx 用 TCP/443，不冲突）；可配置。
+5. **传输参数对齐**：`InitialPacketSize` 1452/1500、流上限、idle timeout、GREASE；0-RTT/session ticket 是否开启需权衡"浏览器真实感"与"每次混合 KEM"（默认关闭，h3 profile 可配置并显式告警）。
+6. **回退**：UDP 被封时用 **HTTP/2 CONNECT over TCP/443**（Go 标准库支持），日志显式记录降级；不允许回退到明文。
+
+## 6. quic-go v0.66 能力核查（实现风险）
+
+已核对模块源码：
+
+| 能力 | 状态 |
+| --- | --- |
+| ALPN `h3`、`http3.Server` / `http3.Transport` | 内置 |
+| HTTP/3 DATAGRAM（RFC 9297）、`EnableDatagrams` | 内置 |
+| Capsule 协议解析/写入（`CapsuleParser`、`WriteCapsule`、`Capsule-Protocol`） | 内置 |
+| 客户端 Extended CONNECT 能力探测（`WaitForExtendedConnect`） | 内置 |
+| **服务端 CONNECT / CONNECT-UDP 请求处理** | **未内置**，需基于 `http3.RawServerConn` / `RequestStream` 实现，或引入 WebTransport 库 |
+| HTTP/2 CONNECT（回退） | Go `net/http` 标准库支持（服务端 + 客户端） |
+
+结论：**P0 spike 必须先验证**"在 quic-go 上实现 CONNECT-UDP 请求/响应 + capsule 转发"的可行性与工作量，再决定是否依赖第三方 WebTransport 实现。
+
+## 7. 指纹对齐清单
+
+- ALPN 仅 `h3`；TLS 1.3；混合组保持（不因伪装放弃 PQ）。
+- 端口 443/udp；`InitialPacketSize` 与主流一致；`MaxIncomingStreams` 等 TP 贴近常见值。
+- 无客户端证书；证书链长度正常；SNI 为 cover site 域名。
+- 响应头：普通 `Server`、`Content-Type`、`Cache-Control`；错误页与站点一致。
+- 可选：`client-fingerprint`（uTLS/uquic）——需单独评估维护成本，不作为首期依赖。
+- 不隐藏：连接时长、体积分布、服务端 IP。
+
+## 8. 认证与降级策略
+
+- 令牌：`HMAC-SHA256(master, "h3-transport" | deviceID | serial)`，作用域仅传输；泄露后仅能用到该设备被吊销/续期为止；
+- 服务端每请求校验：设备未吊销、订阅有效、令牌匹配、限速；
+- 策略：h3 profile 至少保留混合 KE（`hybrid-required`），失败即拒绝，不静默降级到经典组或明文；h2 回退同样要求 TLS 1.3 + 混合组。
+- 安全等级声明：h3 profile 的**设备认证强度低于默认 mTLS**（无客户端证书、无设备私钥持有证明），只作为抗 DPI 的可选模式，默认关闭。
+
+## 9. 分阶段计划
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| P0（spike） | quic-go 上跑通 h3 CONNECT + CONNECT-UDP capsule 转发；确认服务端实现路径与工作量 | TCP/UDP 经 h3 隧道跑通；抓包 ALPN=h3、无 CertRequest |
+| P1 | `transport: h3` 配置 + 服务端 h3 监听 + cover site + 令牌认证；客户端拨号与代理 | e2e：SOCKS/HTTP 经 h3 访问目标成功 |
+| P2 | 指纹对齐（端口/TP/ALPN/错误页）、主动探测行为、`--debug` 指纹对比报告 | 主动探测返回与普通站点一致 |
+| P3 | h2 CONNECT 回退、padding/定长、连接复用 | 回退可用且日志显式 |
+| P4 | 评估：nDPI/Zeek/自建分类器；吞吐/延迟/CPU 对比 | 报告 + 残余风险写入 docs/08 |
+
+## 10. 评估指标与已有基线
+
+- 分类器：nDPI/Zeek 对 h3 profile 的判定（期望 QUIC/HTTP3，而非未知/VPN）；主动探测脚本（随机路径、错误令牌）；
+- 性能：握手字节/RTT、单流吞吐、CPU；目标"额外开销 ≤ 10%，握手 RTT 不增加"作为 P1 验收；
+- 已有真实测量（可直接作为对比基线）：
+  - P1 仿真矩阵：20 ms RTT 单流 63 MB/s、100 ms RTT 7.6 MB/s；5%/方向丢包下 0.24/0.05 MB/s；
+  - P2a：Ed25519 mTLS 握手 4 009 B / 0.52 ms，ML-DSA-65 20 877 B / 1.65 ms；
+  - P2b：设备证书续期 3.0–4.7 ms、响应 1 927 B；客户端续期往返 5.6–13.4 ms。
+
+## 11. 风险与合规
+
+1. **不可保证不可识别**：MASQUE 流量占比低、目标集中本身就是特征；定向主动探测/流量关联无法消除。
+2. **认证降级**：h3 profile 去掉 mTLS，设备私钥不再参与认证；必须以"可选 + 显式告警 + 默认关闭"呈现。
+3. **托管商 AUP/法律**：伪装流量可能违反服务条款；cover site 需要真实内容与证书维护。
+4. **实现风险**：quic-go 未内置服务端 CONNECT-UDP 处理；若 spike 失败需改用 WebTransport 或自研 framing（成本上升）。
+5. **性能回归**：h3 帧 + capsule 封装会增加开销，需用 P1 工装量化。
+6. **管理面不变**：Passkey/TOTP/CSRF/审计继续适用；h3 令牌不进入管理面。
+
+## 12. P0 需要回答的问题
+
+1. quic-go `RawServerConn` 是否能安全地接管 CONNECT-UDP 请求流并读写 capsules？并发/背压如何？
+2. TCP CONNECT 在 quic-go http3 server 上如何暴露双工字节流？是否需自定义 `RequestStream` 处理？
+3. CONNECT-UDP 与 H3 DATAGRAM 的关联（quarter stream ID）在 quic-go 中的 API 形态？
+4. 客户端 `http3.Transport` 是否支持发送 CONNECT 与读取响应体作为隧道？不支持时的替代路径？
+5. cover site 与代理端点同源时，探测者能否通过 SNI/证书/响应头区分？需要什么最小响应策略？
