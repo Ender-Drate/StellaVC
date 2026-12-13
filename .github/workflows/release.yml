@@ -50,18 +50,8 @@ jobs:
       - name: go test
         run: go test ./... -count=1 -timeout 20m
 
-      - name: Build binaries (static, trimmed)
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          set -euo pipefail
-          mkdir -p dist/linux-amd64 dist/windows-amd64
-          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/linux-amd64/   ./cmd/...
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/windows-amd64/ ./cmd/...
-          file dist/linux-amd64/stellavc-server
-
-      - name: Package
-        id: package
+      - name: Resolve version
+        id: version
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
@@ -70,6 +60,33 @@ jobs:
             VERSION="${{ github.event.inputs.version || 'dev' }}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build binaries (static, trimmed)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist/linux-amd64 dist/windows-amd64
+          LDFLAGS="-s -w -X main.version=${{ steps.version.outputs.version }}"
+          GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/linux-amd64/   ./cmd/...
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/windows-amd64/ ./cmd/...
+          file dist/linux-amd64/stellavc-server
+
+      - name: Verify embedded version
+        run: |
+          set -euo pipefail
+          OUT=$(./dist/linux-amd64/stellavc-server version)
+          echo "$OUT"
+          case "$OUT" in
+            *"${{ steps.version.outputs.version }}"*) ;;
+            *) echo "ERROR: embedded version does not match the release version"; exit 1 ;;
+          esac
+
+      - name: Package
+        id: package
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
 
           LROOT="dist/pkg/stellavc-${VERSION}-linux-amd64"
           mkdir -p "$LROOT"

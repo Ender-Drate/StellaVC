@@ -22,7 +22,7 @@ StellaVC/1 是一个**可构建、可运行、有较完整自测的原型/自用
 | 管理后台测试 | ✅ auth/webauthn/bootstrap/console 单测通过；另有真实 `stellavc-server serve` 冒烟：bootstrap→密码→TOTP→登录→dashboard，CLI 重置 TOTP 后旧会话立即 302 | `internal/admin/*_test.go` |
 | 独立审计 | ❌ **未做** | — |
 | 跨平台验证 | ⚠️ Windows 11 loopback 实测；CI（`.github/workflows/release.yml`）在 `ubuntu-26.04` 上跑通 `go vet` + `go test ./...`（含 `test/e2e`）并原生构建 linux/amd64（run `48932549421`）；**仍未在物理 Linux 主机上做安装/systemd/真实网络性能验证** | `.github/workflows/release.yml`、`bench/results/` |
-| 版本管理 | ✅ 已 `git init` 并提交初始版本；二进制内 `version="1.0.0"` 为硬编码 | `git log` |
+| 版本管理 | ✅ 版本由 release workflow 通过 `-ldflags "-X main.version=<tag>"` 注入；本地 `go build` 默认显示 `dev` | `stellavc-server version` |
 
 ## 2. 与设计基线（00-design-brief.md）的偏差
 
