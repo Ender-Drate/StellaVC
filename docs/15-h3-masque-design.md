@@ -157,3 +157,33 @@ NVP_H3SPIKE=1 go test ./test/h3spike -run Spike -v -count=3
 - 未知风险已消除：不需要 `RawServerConn` 手写 framing，也不需要 WebTransport 库。
 
 剩余待验证（P1 实现时处理）：认证令牌与 `CONNECT` 的绑定、cover site 与代理端点同源时的探测行为、h2 CONNECT 回退、QUIC transport parameters 指纹对齐。
+## 6.2 P1a 服务端实现与实测（2026-12-13，已合并）
+
+配置：
+
+```yaml
+transport: h3          # quic（默认）| h3
+h3_listen: 0.0.0.0:443 # h3 模式默认值
+```
+
+服务端行为：
+
+- ALPN `h3`；复用服务器证书与 `hybrid-required` 曲线策略；**不要求客户端证书**；
+- cover site：`GET /` 返回普通静态页，未知路径 404，其它方法 405；
+- 认证：请求头 `X-Device-Id` + `Authorization: Bearer <transport_token>`；令牌为 `HMAC-SHA256(master, "h3", deviceID, certSerial)`，随证书续期轮换；服务端校验设备未吊销 + 订阅有效；120 次/分钟/IP 限速；
+- TCP：`CONNECT host:port` → `HTTPStreamer` 接管流，与上游双向转发；
+- UDP：Extended CONNECT `:protocol=connect-udp` → H3 datagram ↔ 上游 UDP（当前为“请求目标 1:1 关联”，RFC 9298 的 capsule context 尚未实现）。
+
+实测（`go test ./internal/server -run TestH3 -v`，Windows 11 / Go 1.27.5 / loopback，经真实服务端与令牌认证）：
+
+| 指标 | 值 |
+| --- | --- |
+| ALPN | `h3` ✅ |
+| 握手（客户端 UDP 收发） | 1.0 ms，4 661 B |
+| TCP CONNECT 隧道吞吐（8 MiB echo） | 208.84 MB/s |
+| CONNECT-UDP（50 × 1000 B） | 50/50 回显，平均 RTT 92 µs |
+| cover site `GET /` | 200 + 普通 HTML ✅ |
+| 未知路径 | 404 ✅ |
+| CONNECT 无/错令牌、已吊销设备 | 401 ✅ |
+
+剩余（P1b）：客户端 `transport: h3` 集成（拨号 + SOCKS/HTTP 代理）、`--no-h3`/回退策略；P2：h2 CONNECT 回退、cover site 可配置、capsule context、指纹对齐与主动探测评估。

@@ -94,6 +94,12 @@ type Config struct {
 	MaxConnWindow       uint64 `yaml:"max_connection_window"`
 	// RelayBuffer is the per-stream relay copy buffer in bytes (default 32 KiB).
 	RelayBuffer int `yaml:"relay_buffer"`
+	// Transport selects the data-plane transport: "quic" (default, StellaVC/1
+	// with mTLS) or "h3" (HTTP/3 CONNECT profile, token authenticated).
+	Transport string `yaml:"transport"`
+	// H3Listen is the UDP listen address for the h3 transport (default
+	// 0.0.0.0:443 when transport is h3).
+	H3Listen string `yaml:"h3_listen"`
 	// DeviceCertTTL is the lifetime of a newly issued device certificate
 	// (default 30 days). Renewal replaces the certificate in place.
 	DeviceCertTTL Duration `yaml:"device_cert_ttl"`
@@ -155,6 +161,7 @@ func DefaultConfig() *Config {
 		RelayBuffer:         defaultRelayBuffer,
 		DeviceCertTTL:       Duration(30 * 24 * time.Hour),
 		DeviceRenewWindow:   Duration(7 * 24 * time.Hour),
+		Transport:           "quic",
 	}
 }
 
@@ -248,6 +255,21 @@ func (c *Config) Validate() error {
 	}
 	if c.RelayBuffer < 16<<10 || c.RelayBuffer > 1<<20 {
 		return fmt.Errorf("server: relay_buffer must be 16 KiB..1 MiB")
+	}
+	// Data-plane transport.
+	switch strings.ToLower(c.Transport) {
+	case "", "quic":
+		c.Transport = "quic"
+	case "h3", "http3":
+		c.Transport = "h3"
+		if c.H3Listen == "" {
+			c.H3Listen = "0.0.0.0:443"
+		}
+		if _, err := net.ResolveUDPAddr("udp", c.H3Listen); err != nil {
+			return fmt.Errorf("server: bad h3_listen: %w", err)
+		}
+	default:
+		return fmt.Errorf("server: transport must be quic or h3")
 	}
 	// Device certificate lifetime and renewal window.
 	if c.DeviceCertTTL.Duration() == 0 {

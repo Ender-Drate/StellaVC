@@ -110,6 +110,8 @@ func (s *Server) BuildProfile(dev *store.Device, subExpires time.Time) (*client.
 	// subscription token, so profiles never contain the long-lived secret.
 	prof.RenewURL = s.renewURL(dev.ID)
 	prof.RenewHandle = s.st.Capability("renew", dev.ID, dev.Serial)
+	prof.Transport = s.cfg.Transport
+	prof.TransportToken = s.st.Capability("h3", dev.ID, dev.Serial)
 	return prof, nil
 }
 
