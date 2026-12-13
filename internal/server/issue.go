@@ -50,7 +50,10 @@ func (s *Server) PublicAddr() string {
 // key is returned once and stored encrypted for later subscription delivery.
 func (s *Server) IssueDevice(userID, name string, ttl time.Duration) (*IssuedDevice, error) {
 	if ttl <= 0 {
-		ttl = 90 * 24 * time.Hour
+		ttl = s.cfg.DeviceCertTTL.Duration()
+	}
+	if ttl <= 0 {
+		ttl = 30 * 24 * time.Hour
 	}
 	pair, err := s.ca.IssueClient(store.NewID(), ttl)
 	if err != nil {
@@ -103,6 +106,10 @@ func (s *Server) BuildProfile(dev *store.Device, subExpires time.Time) (*client.
 	if !subExpires.IsZero() {
 		prof.SubscriptionExpires = subExpires.UTC().Format(time.RFC3339)
 	}
+	// Renewal authorisation is a master-key derived capability, not the
+	// subscription token, so profiles never contain the long-lived secret.
+	prof.RenewURL = s.renewURL(dev.ID)
+	prof.RenewHandle = s.st.Capability("renew", dev.ID, dev.Serial)
 	return prof, nil
 }
 

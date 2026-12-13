@@ -94,6 +94,12 @@ type Config struct {
 	MaxConnWindow       uint64 `yaml:"max_connection_window"`
 	// RelayBuffer is the per-stream relay copy buffer in bytes (default 32 KiB).
 	RelayBuffer int `yaml:"relay_buffer"`
+	// DeviceCertTTL is the lifetime of a newly issued device certificate
+	// (default 30 days). Renewal replaces the certificate in place.
+	DeviceCertTTL Duration `yaml:"device_cert_ttl"`
+	// DeviceRenewWindow is how close to expiry a device certificate may be
+	// renewed (default 7 days); it must not exceed DeviceCertTTL.
+	DeviceRenewWindow Duration `yaml:"device_renew_window"`
 	// MaxStreams bounds concurrent proxied streams per connection.
 	MaxStreams int64 `yaml:"max_streams"`
 	// MaxConnections bounds concurrent QUIC connections (0 = unlimited).
@@ -147,6 +153,8 @@ func DefaultConfig() *Config {
 		InitialConnWindow:   defaultInitialConnWindow,
 		MaxConnWindow:       defaultMaxConnWindow,
 		RelayBuffer:         defaultRelayBuffer,
+		DeviceCertTTL:       Duration(30 * 24 * time.Hour),
+		DeviceRenewWindow:   Duration(7 * 24 * time.Hour),
 	}
 }
 
@@ -240,6 +248,19 @@ func (c *Config) Validate() error {
 	}
 	if c.RelayBuffer < 16<<10 || c.RelayBuffer > 1<<20 {
 		return fmt.Errorf("server: relay_buffer must be 16 KiB..1 MiB")
+	}
+	// Device certificate lifetime and renewal window.
+	if c.DeviceCertTTL.Duration() == 0 {
+		c.DeviceCertTTL = Duration(30 * 24 * time.Hour)
+	}
+	if d := c.DeviceCertTTL.Duration(); d < time.Hour || d > 365*24*time.Hour {
+		return fmt.Errorf("server: device_cert_ttl must be 1h..365d")
+	}
+	if c.DeviceRenewWindow.Duration() == 0 {
+		c.DeviceRenewWindow = Duration(7 * 24 * time.Hour)
+	}
+	if w := c.DeviceRenewWindow.Duration(); w < time.Minute || w > c.DeviceCertTTL.Duration() {
+		return fmt.Errorf("server: device_renew_window must be 1m..device_cert_ttl")
 	}
 	if c.MaxStreams <= 0 {
 		c.MaxStreams = 512

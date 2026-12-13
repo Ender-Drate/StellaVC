@@ -56,6 +56,13 @@ type Profile struct {
 	DeviceName string `yaml:"device_name" json:"device_name"`
 	// SubscriptionExpires is the RFC3339 expiry of the subscription, if any.
 	SubscriptionExpires string `yaml:"subscription_expires" json:"subscription_expires"`
+	// RenewURL is the endpoint used to obtain a fresh certificate before the
+	// current one expires. Empty when the profile was not issued by a
+	// subscription endpoint.
+	RenewURL string `yaml:"renew_url" json:"renew_url,omitempty"`
+	// RenewHandle is a purpose-bound capability for RenewURL. It rotates when
+	// the certificate is renewed; it grants certificate renewal only.
+	RenewHandle string `yaml:"renew_handle" json:"renew_handle,omitempty"`
 }
 
 // LoadProfile reads a YAML profile.

@@ -337,6 +337,40 @@ func (s *Store) CreateDevice(userID, name, serial string, certPEM, keyPEM []byte
 	return d, nil
 }
 
+// RenewDeviceCert replaces a device certificate in place. The device keeps its
+// ID while the serial, certificate, encrypted key and expiry are replaced, so
+// the previous certificate stops authenticating immediately.
+func (s *Store) RenewDeviceCert(id, serial string, certPEM, keyPEM []byte, ttl time.Duration) (*Device, error) {
+	keyEnc, err := s.seal(keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	expires := Now().Add(ttl).UTC()
+	res, err := s.db.Exec(`UPDATE devices SET serial=?, cert_pem=?, key_enc=?, expires_at=? WHERE id=? AND revoked_at=0`,
+		serial, certPEM, keyEnc, unix(expires), id)
+	if err != nil {
+		if isUnique(err) {
+			return nil, ErrExists
+		}
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetDevice(id)
+}
+
+// HasActiveSubscription reports whether the device has a subscription that is
+// neither revoked nor expired.
+func (s *Store) HasActiveSubscription(deviceID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM subscriptions WHERE device_id=? AND revoked_at=0 AND expires_at>?`,
+		deviceID, unix(Now())).Scan(&n)
+	return n > 0, err
+}
+
 // GetDevice loads a device by id.
 func (s *Store) GetDevice(id string) (*Device, error) {
 	d, err := scanDevice(s.db.QueryRow(`SELECT `+deviceCols+` FROM devices WHERE id=?`, id))

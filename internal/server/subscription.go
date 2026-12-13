@@ -1,7 +1,10 @@
 package server
 
 import (
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"regexp"
@@ -14,6 +17,7 @@ import (
 
 	"stellavc/internal/store"
 	"stellavc/internal/sub"
+	"stellavc/internal/svccrypto"
 )
 
 // tokenPattern validates the exact subscription token shape. Tokens are
@@ -51,12 +55,21 @@ func (l *subLimiter) allow(ip string) bool {
 func (s *Server) SubscriptionHandler() http.Handler {
 	mux := http.NewServeMux()
 	limiter := newSubLimiter(30, time.Minute)
+	renewLimiter := newSubLimiter(6, time.Minute)
 	mux.HandleFunc("/api/v1/sub/", func(w http.ResponseWriter, r *http.Request) {
 		if !limiter.allow(clientIP(r)) {
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return
 		}
 		s.handleSubscription(w, r)
+	})
+	mux.HandleFunc("/api/v1/renew/", func(w http.ResponseWriter, r *http.Request) {
+		if !renewLimiter.allow(clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		s.handleRenew(w, r)
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -74,11 +87,6 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/sub/")
 	if rest == "" {
 		http.NotFound(w, r)
@@ -88,6 +96,11 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		format = rest[i+1:]
 		rest = rest[:i]
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
 	if !tokenPattern.MatchString(rest) {
 		// Never echo the presented value: it may be a mistyped real token.
@@ -155,6 +168,95 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// handleRenew issues a fresh device certificate when the current one is close
+// to expiry. It is authorised by a master-key derived capability supplied in
+// the X-Renew-Handle header, so profiles never embed the subscription token.
+func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	deviceID := strings.TrimPrefix(r.URL.Path, "/api/v1/renew/")
+	if deviceID == "" || strings.Contains(deviceID, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	dev, err := s.st.GetDevice(deviceID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if dev.Revoked() {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "device revoked", http.StatusGone)
+		return
+	}
+	handle := r.Header.Get("X-Renew-Handle")
+	want := s.st.Capability("renew", dev.ID, dev.Serial)
+	if handle == "" || subtle.ConstantTimeCompare([]byte(handle), []byte(want)) != 1 {
+		s.log.Info("renewal: bad handle", "device", dev.ID, "remote", clientIP(r))
+		http.Error(w, "invalid renewal handle", http.StatusUnauthorized)
+		return
+	}
+	active, err := s.st.HasActiveSubscription(dev.ID)
+	if err != nil {
+		s.log.Error("renewal: subscription lookup failed", "device", dev.ID, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !active {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "subscription expired or revoked", http.StatusGone)
+		return
+	}
+	window := s.cfg.DeviceRenewWindow.Duration()
+	if window <= 0 {
+		window = 7 * 24 * time.Hour
+	}
+	if time.Until(dev.ExpiresAt) > window {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "certificate renewal not due yet", http.StatusConflict)
+		return
+	}
+	// Keep the existing Subject CN (the device identity) across renewals.
+	cn := "device:" + dev.ID
+	if old, perr := svccrypto.ParseCertPEM(dev.CertPEM); perr == nil && old.Subject.CommonName != "" {
+		cn = old.Subject.CommonName
+	}
+	ttl := s.cfg.DeviceCertTTL.Duration()
+	if ttl <= 0 {
+		ttl = 30 * 24 * time.Hour
+	}
+	pair, err := s.ca.IssueClient(strings.TrimPrefix(cn, "device:"), ttl)
+	if err != nil {
+		s.log.Error("renewal: issue certificate failed", "device", dev.ID, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	serial := hex.EncodeToString(pair.Cert.SerialNumber.Bytes())
+	dev, err = s.st.RenewDeviceCert(dev.ID, serial, pair.CertPEM, pair.KeyPEM, ttl)
+	if err != nil {
+		s.log.Error("renewal: store update failed", "device", dev.ID, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	prof, err := s.BuildProfile(dev, time.Time{})
+	if err != nil {
+		s.log.Error("renewal: build profile failed", "device", dev.ID, "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	_ = s.st.AppendAudit("subscription", "device.renew", dev.ID,
+		fmt.Sprintf("certificate renewed, serial %s..., expires %s", serial[:8], dev.ExpiresAt.UTC().Format(time.RFC3339)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(prof)
 }
 
 // renderClash builds the Nextin (Clash/mihomo) subscription for a device.
