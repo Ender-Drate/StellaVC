@@ -26,7 +26,7 @@ import (
 	"stellavc/internal/svccrypto"
 )
 
-const version = "1.0.0"
+var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

@@ -19,7 +19,7 @@ import (
 	"stellavc/internal/control"
 )
 
-const version = "1.0.0"
+var version = "dev"
 
 var stateDir string
 var assumeYes bool
