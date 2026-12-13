@@ -131,7 +131,7 @@ Nextin 基于 Clash/mihomo，只接受 Clash YAML / 节点 URI，**无法导入 
 - Nextin 兼容平面使用 **全局共享的 Trojan 口令**，弱于 StellaVC 的 mTLS，且**不受设备吊销/到期约束**（旁路）。不需要时请保持 `trojan_enable: false`。
 - `stellavcctl admin disable <user>` 只禁用后台登录，**不吊销该用户的 VPN 设备**；要切断访问请用 `device revoke`。
 - `sub revoke` 只吊销订阅（停止下发 profile），不吊销设备证书；设备在证书有效期内仍可连接。
-- h3 profile 为可选抗 DPI 传输：认证强度低于 mTLS；CONNECT-UDP 未实现 RFC 9298 capsule context；不支持半关闭；无 uTLS/QUIC 参数逐项对齐；**不承诺绝对不可识别**。
+- h3 profile 为可选抗 DPI 传输：认证强度低于 mTLS；CONNECT-UDP 未实现 RFC 9298 capsule context；不支持半关闭；无 uTLS/QUIC 参数逐项对齐；**不承诺绝对不可识别**。\r\n- 按域名连接时 TLS SNI 仍可见；可用 **IP 直连 + IP SAN** 免 SNI（服务端 IP 仍暴露）。`padding.mode=full` 可让 UDP 数据报定长，但小包开销大（64B→1200B）。
 
 完整清单：[docs/08-limitations.md](docs/08-limitations.md)。
 

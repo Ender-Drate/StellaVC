@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -224,7 +225,7 @@ func (c *Client) dialOnce(ctx context.Context) (*Session, error) {
 	if c.prof.UDP && cs.SupportsDatagrams.Remote {
 		caps |= wire.CapDatagram
 	}
-	padMode, padBucket := paddingParams(c.prof.Padding)
+	padMode, padBucket := paddingParams(c.prof.Padding, c.prof.MTU)
 	if padMode != wire.PadOff {
 		caps |= wire.CapPadding
 	}
@@ -292,12 +293,20 @@ func (c *Client) dialOnce(ctx context.Context) (*Session, error) {
 	return sess, nil
 }
 
-func paddingParams(p PaddingConfig) (uint8, uint16) {
-	switch p.Mode {
+func paddingParams(p PaddingConfig, mtu int) (uint8, uint16) {
+	switch strings.ToLower(strings.TrimSpace(p.Mode)) {
 	case "handshake":
 		return wire.PadHandshake, 0
 	case "buckets":
 		return wire.PadBuckets, uint16(p.Bucket)
+	case "full":
+		// Fixed-size handshake plus fixed-size datagrams, capped by the wire
+		// format limit and the configured MTU.
+		bucket := mtu
+		if bucket > wire.MaxDatagramPayload {
+			bucket = wire.MaxDatagramPayload
+		}
+		return wire.PadHandshake, uint16(bucket)
 	default:
 		return wire.PadOff, 0
 	}

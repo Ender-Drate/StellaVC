@@ -145,3 +145,10 @@ h3 profile 的可选传输（`transport: h3`）在同一套用户态损伤工装
 - 回退路径（UDP 不可用 → HTTP/1.1 CONNECT over TLS）：TLS 握手 1.6 ms、隧道吞吐 665.74 MB/s（loopback），h3 探测失败到回退约 3.0 s；
 - 数据来自 `test/perf`（`NVP_H3BENCH=1 go test ./test/perf -run TestH3VsQUIC`）与 `internal/server` 的 h3 测试，详见 [15-h3-masque-design.md](./15-h3-masque-design.md) §6.3；
 - 仍为仿真/loopback，不代表真实 ISP；真实网络与主动探测对抗未评估。
+## 8. `padding.mode=full` 的包长与开销
+
+- 握手固定 1024B；UDP 数据报固定 **1200B**（`wire.MaxDatagramPayload`，受 MTU 上限约束）；
+- 小包代价：64B 应用载荷 → 1200B StellaVC 数据报（约 18×）；大包（接近 1200B）几乎无额外开销；
+- 只影响 UDP DATAGRAM 路径与握手；TCP 流（QUIC STREAM）内字节仍随业务变化；
+- 实测（`internal/server/tm_batch2_test.go`）：`Datagram.Encode(64B payload, bucket=1200)` 长度为 1200B；e2e UDP 回显正常；
+- 默认仍为 `padding.mode: off`；仅在确有包长分析威胁时启用。
