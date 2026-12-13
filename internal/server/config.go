@@ -348,8 +348,8 @@ func (c *Config) Validate() error {
 		if c.TrojanListen == "" {
 			return fmt.Errorf("server: trojan_listen required when enabled")
 		}
-		if len(c.TrojanPassword) < 16 {
-			return fmt.Errorf("server: trojan_password must be at least 16 characters")
+		if c.TrojanPassword != "" && len(c.TrojanPassword) < 16 {
+			return fmt.Errorf("server: trojan_password must be at least 16 characters (or empty for per-device credentials only)")
 		}
 	}
 	return nil

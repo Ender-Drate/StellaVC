@@ -162,3 +162,14 @@ func (s *Server) FullCertFingerprint() string {
 	}
 	return b.String()
 }
+
+// TrojanPasswordForDevice returns the per-device Trojan compatibility password
+// advertised in this device's subscription. It is derived from the master key
+// (stable across certificate renewals) so the compat plane can verify devices
+// without storing plaintext passwords.
+func (s *Server) TrojanPasswordForDevice(dev *store.Device) string {
+	if dev == nil {
+		return ""
+	}
+	return s.st.Capability("trojan", dev.ID)
+}

@@ -169,3 +169,16 @@ func (s *Server) serveCover(w http.ResponseWriter, r *http.Request) {
 	}
 	http.NotFound(w, r)
 }
+
+// CoverSiteHTML returns the cover-site index page: cover_dir/index.html when a
+// cover directory is configured, otherwise the built-in page. The Trojan
+// compatibility plane serves it to browser/active-probe requests so the
+// listener looks like a normal HTTPS site.
+func (s *Server) CoverSiteHTML() []byte {
+	if s.cfg.CoverDir != "" {
+		if b, err := os.ReadFile(filepath.Join(s.cfg.CoverDir, "index.html")); err == nil && len(b) > 0 {
+			return b
+		}
+	}
+	return []byte(h3CoverPage)
+}

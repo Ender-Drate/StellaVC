@@ -272,7 +272,7 @@ func (s *Server) renderClash(dev *store.Device) ([]byte, error) {
 			Name:        "StellaVC compat " + name,
 			Server:      s.cfg.ServerName,
 			Port:        s.TrojanPort(),
-			Password:    s.cfg.TrojanPassword,
+			Password:    s.TrojanPasswordForDevice(dev),
 			SNI:         s.cfg.ServerName,
 			Fingerprint: s.FullCertFingerprint(),
 			UDP:         true,

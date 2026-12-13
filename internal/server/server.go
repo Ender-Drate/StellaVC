@@ -84,6 +84,11 @@ type Server struct {
 	fbAddr    string
 	fbLimiter *subLimiter
 
+	// compatCloser closes live compatibility-plane connections of a device
+	// (set by cmd/stellavc-server when the Trojan plane is enabled).
+	compatMu     sync.Mutex
+	compatCloser func(deviceID string) int
+
 	h3Mu      sync.Mutex
 	h3Tunnels map[string]map[*h3Tunnel]struct{}
 
@@ -508,6 +513,16 @@ func (s *Server) unregister(sess *Session) {
 
 // RevokeSessionsForDevice closes every live session of a device and returns
 // the number of sessions terminated.
+// SetCompatCloser registers a callback that closes live compatibility-plane
+// (Trojan) connections for a device. It is called by device revocation.
+func (s *Server) SetCompatCloser(fn func(deviceID string) int) {
+	s.compatMu.Lock()
+	s.compatCloser = fn
+	s.compatMu.Unlock()
+}
+
+// RevokeSessionsForDevice closes every live session and compat connection of a
+// device and returns how many were closed.
 func (s *Server) RevokeSessionsForDevice(deviceID string) int {
 	s.mu.Lock()
 	ids := make([][16]byte, 0, len(s.byDevice[deviceID]))
@@ -523,7 +538,14 @@ func (s *Server) RevokeSessionsForDevice(deviceID string) int {
 			sess.Close(wire.AppErrSessionRevoked, "session revoked")
 		}
 	}
-	return len(ids) + s.closeH3Tunnels(deviceID)
+	closed := len(ids) + s.closeH3Tunnels(deviceID)
+	s.compatMu.Lock()
+	closer := s.compatCloser
+	s.compatMu.Unlock()
+	if closer != nil {
+		closed += closer(deviceID)
+	}
+	return closed
 }
 
 // RevokeSessionsForUser closes every live session belonging to a user.
